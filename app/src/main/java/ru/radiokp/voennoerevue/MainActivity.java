@@ -1408,8 +1408,14 @@ public final class MainActivity extends Activity implements AudioPlaybackService
             if (state < 0) return;
             boolean active = inheritedLive || state > 0;
             String method = object.optString("method", "");
-            if ("video.get".equalsIgnoreCase(method) && active) {
-                collectVkVideoGetFiles(object.opt("response"), urls, active, depth + 1);
+            if ("video.get".equalsIgnoreCase(method)) {
+                Object response = object.opt("response");
+                // Some VK prefetch entries keep live_status only inside response.
+                // Inspect that subtree before deciding whether its files.hls is live.
+                boolean responseIsLive = active || containsExplicitActiveVkLiveState(response, depth + 1);
+                if (responseIsLive) {
+                    collectVkVideoGetFiles(response, urls, true, depth + 1);
+                }
             }
             JSONArray names = object.names();
             if (names != null) {
