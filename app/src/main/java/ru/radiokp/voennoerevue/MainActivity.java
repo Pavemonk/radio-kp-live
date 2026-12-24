@@ -1211,29 +1211,40 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         LinkedHashSet<String> urls = new LinkedHashSet<>();
         if (body == null || body.isEmpty()) return new ArrayList<>(urls);
         Object parsed = parseJsonBody(body);
-        collectVkLiveDiscoverFields(parsed, urls, 0);
+        collectVkLiveDiscoverFields(parsed, urls, false, 0);
         return new ArrayList<>(urls);
     }
 
-    private static void collectVkLiveDiscoverFields(Object node, LinkedHashSet<String> urls, int depth) {
+    /**
+     * The discovery endpoint can also return delayed/archived broadcasts.
+     * Accept hls_live only inside an object that explicitly says the broadcast
+     * is currently active (or inside a child of such an object).
+     */
+    private static void collectVkLiveDiscoverFields(Object node, LinkedHashSet<String> urls,
+                                                     boolean inheritedLive, int depth) {
         if (node == null || depth > 16 || urls.size() >= MAX_HLS_CANDIDATES) return;
         if (node instanceof JSONObject) {
             JSONObject object = (JSONObject) node;
+            int state = getVkLiveState(object);
+            if (state < 0) return;
+            boolean active = inheritedLive || state > 0;
             Object liveHls = object.opt("hls_live");
-            if (liveHls instanceof String) addHlsCandidate((String) liveHls, SOURCE_VK, urls);
+            if (active && liveHls instanceof String) {
+                addHlsCandidate((String) liveHls, SOURCE_VK, urls);
+            }
             JSONArray names = object.names();
             if (names != null) {
                 for (int i = 0; i < names.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
                     String name = names.optString(i);
                     if (!"hls_live_playback".equalsIgnoreCase(name)) {
-                        collectVkLiveDiscoverFields(object.opt(name), urls, depth + 1);
+                        collectVkLiveDiscoverFields(object.opt(name), urls, active, depth + 1);
                     }
                 }
             }
         } else if (node instanceof JSONArray) {
             JSONArray array = (JSONArray) node;
             for (int i = 0; i < array.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
-                collectVkLiveDiscoverFields(array.opt(i), urls, depth + 1);
+                collectVkLiveDiscoverFields(array.opt(i), urls, inheritedLive, depth + 1);
             }
         }
     }
@@ -1383,52 +1394,63 @@ public final class MainActivity extends Activity implements AudioPlaybackService
             String json = extractBalancedJsonArray(body, open);
             if (json == null) continue;
             try {
-                collectVkPrefetchEntries(new JSONArray(json), urls, 0);
+                collectVkPrefetchEntries(new JSONArray(json), urls, false, 0);
             } catch (Exception ignored) { }
         }
     }
 
-    private static void collectVkPrefetchEntries(Object node, LinkedHashSet<String> urls, int depth) {
+    private static void collectVkPrefetchEntries(Object node, LinkedHashSet<String> urls,
+                                                 boolean inheritedLive, int depth) {
         if (node == null || depth > 16 || urls.size() >= MAX_HLS_CANDIDATES) return;
         if (node instanceof JSONObject) {
             JSONObject object = (JSONObject) node;
+            int state = getVkLiveState(object);
+            if (state < 0) return;
+            boolean active = inheritedLive || state > 0;
             String method = object.optString("method", "");
-            if ("video.get".equalsIgnoreCase(method)) {
-                collectVkVideoGetFiles(object.opt("response"), urls, depth + 1);
+            if ("video.get".equalsIgnoreCase(method) && active) {
+                collectVkVideoGetFiles(object.opt("response"), urls, active, depth + 1);
             }
             JSONArray names = object.names();
             if (names != null) {
                 for (int i = 0; i < names.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
-                    collectVkPrefetchEntries(object.opt(names.optString(i)), urls, depth + 1);
+                    collectVkPrefetchEntries(object.opt(names.optString(i)), urls, active, depth + 1);
                 }
             }
         } else if (node instanceof JSONArray) {
             JSONArray array = (JSONArray) node;
             for (int i = 0; i < array.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
-                collectVkPrefetchEntries(array.opt(i), urls, depth + 1);
+                collectVkPrefetchEntries(array.opt(i), urls, inheritedLive, depth + 1);
             }
         }
     }
 
-    private static void collectVkVideoGetFiles(Object node, LinkedHashSet<String> urls, int depth) {
+    private static void collectVkVideoGetFiles(Object node, LinkedHashSet<String> urls,
+                                               boolean inheritedLive, int depth) {
         if (node == null || depth > 18 || urls.size() >= MAX_HLS_CANDIDATES) return;
         if (node instanceof JSONObject) {
             JSONObject object = (JSONObject) node;
+            int state = getVkLiveState(object);
+            if (state < 0) return;
+            boolean active = inheritedLive || state > 0;
             JSONObject files = object.optJSONObject("files");
-            if (files != null && !files.has("hls_ondemand")) {
-                Object hls = files.opt("hls");
-                if (hls instanceof String) addHlsCandidate((String) hls, SOURCE_VK, urls);
+            if (files != null) {
+                int filesState = getVkLiveState(files);
+                if (filesState >= 0 && (active || filesState > 0) && !files.has("hls_ondemand")) {
+                    Object hls = files.opt("hls");
+                    if (hls instanceof String) addHlsCandidate((String) hls, SOURCE_VK, urls);
+                }
             }
             JSONArray names = object.names();
             if (names != null) {
                 for (int i = 0; i < names.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
-                    collectVkVideoGetFiles(object.opt(names.optString(i)), urls, depth + 1);
+                    collectVkVideoGetFiles(object.opt(names.optString(i)), urls, active, depth + 1);
                 }
             }
         } else if (node instanceof JSONArray) {
             JSONArray array = (JSONArray) node;
             for (int i = 0; i < array.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
-                collectVkVideoGetFiles(array.opt(i), urls, depth + 1);
+                collectVkVideoGetFiles(array.opt(i), urls, inheritedLive, depth + 1);
             }
         }
     }
@@ -1976,9 +1998,56 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         }
     }
 
+    /**
+     * DASH URL discovery is intentionally broad for diagnostics, so gate it
+     * separately: a playable VK DASH stream is accepted only when the same
+     * response contains an explicit active-live marker. For al_video.php the
+     * canonical player.params[0].live == 2 field takes precedence.
+     */
+    private static boolean hasExplicitActiveVkLiveState(String body) {
+        if (body == null || body.isEmpty()) return false;
+        Object parsed = parseJsonBody(body);
+        JSONObject alVideoData = findVkAlVideoPlayerData(parsed);
+        if (alVideoData != null) return isVkAlVideoLive(alVideoData);
+        if (containsExplicitActiveVkLiveState(parsed, 0)) return true;
+
+        String normalized = body.replace("\\/", "/").replace("\\u002f", "/")
+                .replace("\\u002F", "/");
+        return Pattern.compile(
+                "[\\\"']live[\\\"']\\s*:\\s*[\\\"']?2[\\\"']?(?=\\s*[,}\\]])"
+                + "|[\\\"']live_status[\\\"']\\s*:\\s*[\\\"'](?:started|is_live)[\\\"']"
+                + "|[\\\"'](?:is_live|is_livestream)[\\\"']\\s*:\\s*(?:true|1)",
+                Pattern.CASE_INSENSITIVE).matcher(normalized).find();
+    }
+
+    private static boolean containsExplicitActiveVkLiveState(Object node, int depth) {
+        if (node == null || depth > 18) return false;
+        if (node instanceof JSONObject) {
+            JSONObject object = (JSONObject) node;
+            int state = getVkLiveState(object);
+            if (state > 0) return true;
+            if (state < 0) return false;
+            JSONArray names = object.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    if (containsExplicitActiveVkLiveState(object.opt(names.optString(i)), depth + 1)) return true;
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            for (int i = 0; i < array.length(); i++) {
+                if (containsExplicitActiveVkLiveState(array.opt(i), depth + 1)) return true;
+            }
+        } else if (node instanceof String) {
+            Object nested = parseJsonBody((String) node);
+            if (nested != null && containsExplicitActiveVkLiveState(nested, depth + 1)) return true;
+        }
+        return false;
+    }
+
     private static ArrayList<String> extractVkDashUrls(String body) {
         LinkedHashSet<String> urls = new LinkedHashSet<>();
-        if (body == null || body.isEmpty()) return new ArrayList<>(urls);
+        if (body == null || body.isEmpty() || !hasExplicitActiveVkLiveState(body)) return new ArrayList<>(urls);
 
         // VK uses DASH URLs such as /dash/<id>/stream.manifest/.../video.
         // They are valid MPD manifests even though the URL does not end in .mpd.
