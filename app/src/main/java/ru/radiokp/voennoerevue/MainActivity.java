@@ -113,6 +113,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     private volatile int webSource = SOURCE_VK;
     private volatile String currentPageUrl = VK_LIVES_URL;
     private volatile String vkSelectedVideoUrl = "";
+    private volatile String vkPendingSelectedVideoUrl = "";
     private volatile boolean vkProbeRunning = false;
     private final LinkedHashSet<String> vkDashProbeSeen = new LinkedHashSet<>();
     private final LinkedHashSet<String> rutubeHlsProbeSeen = new LinkedHashSet<>();
@@ -442,6 +443,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         currentSource = source;
         vkLiveCardSelected = false;
         vkSelectedVideoUrl = "";
+        vkPendingSelectedVideoUrl = "";
         vkProbeRunning = false;
         streamStarted = false;
         liveSessionActive = liveStartEpochMs > 0L || sessionStartEpochMs > 0L;
@@ -644,9 +646,17 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 currentPageUrl = url;
                 debugLog("WEB", "page started · " + debugSafeUrl(url));
                 if (source == SOURCE_VK && isSelectedVkVideoPage(url)) {
-                    // Only the explicit LIVE-badge scanner may authorize this video page.
-                    debugLog("VK_NAV", "video navigation · explicitLiveCardSelected=" + vkLiveCardSelected
-                            + " · " + debugSafeUrl(url));
+                    String pendingId = extractVkVideoIdFromUrl(vkPendingSelectedVideoUrl);
+                    String startedId = extractVkVideoIdFromUrl(url);
+                    if (pendingId != null && pendingId.equals(startedId)) {
+                        vkLiveCardSelected = true;
+                        vkSelectedVideoUrl = url;
+                        vkPendingSelectedVideoUrl = "";
+                        debugLog("VK_NAV", "approved navigation from explicit LIVE badge · " + debugSafeUrl(url));
+                    } else {
+                        vkLiveCardSelected = false;
+                        debugLog("VK_NAV_REJECT", "video navigation without matching LIVE-card selection · " + debugSafeUrl(url));
+                    }
                 } else if (source == SOURCE_VK && url.contains("/@radiokp/lives")) {
                     vkLiveCardSelected = false;
                 }
@@ -1044,12 +1054,10 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         StreamBridge(int source) { this.source = source; }
         @JavascriptInterface public void onSelectedVkVideoUrl(String url, String cardText) {
             if (source != SOURCE_VK || source != currentSource || source != webSource || !isSelectedVkVideoPage(url)) return;
-            vkLiveCardSelected = true;
-            vkSelectedVideoUrl = url;
-            currentPageUrl = url;
-            debugLog("VK_SELECTION", "explicit LIVE badge · card=" + safeShort(cardText, 320)
-                    + " · selected page=" + debugSafeUrl(url));
-            setVkDiagnostic("Найдена карточка с меткой LIVE · проверяю статус эфира VK");
+            vkPendingSelectedVideoUrl = url;
+            debugLog("VK_SELECTION_PENDING", "explicit LIVE badge · card=" + safeShort(cardText, 320)
+                    + " · requested page=" + debugSafeUrl(url));
+            setVkDiagnostic("Найдена карточка с меткой LIVE · открываю её для проверки статуса VK");
         }
         @JavascriptInterface public void onLiveScanFailed() {
             debugLog("VK_SCAN_FAIL", "scanner reports no LIVE card");
@@ -2222,6 +2230,12 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                         || host.equalsIgnoreCase("vkvideo.ru"));
         } catch (Exception ignored) { }
         return false;
+    }
+
+    private static String extractVkVideoIdFromUrl(String url) {
+        if (url == null || url.isEmpty()) return null;
+        Matcher matcher = Pattern.compile("(?:video|live)(-?\\d+_\\d+)", Pattern.CASE_INSENSITIVE).matcher(url);
+        return matcher.find() ? matcher.group(1) : null;
     }
 
     private boolean isSelectedVkVideoPage(String url) {
