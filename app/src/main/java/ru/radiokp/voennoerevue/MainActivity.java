@@ -644,8 +644,9 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 currentPageUrl = url;
                 debugLog("WEB", "page started · " + debugSafeUrl(url));
                 if (source == SOURCE_VK && isSelectedVkVideoPage(url)) {
-                    // Navigation to a video page was initiated from the selected LIVE card or by the user.
-                    vkLiveCardSelected = true;
+                    // Only the explicit LIVE-badge scanner may authorize this video page.
+                    debugLog("VK_NAV", "video navigation · explicitLiveCardSelected=" + vkLiveCardSelected
+                            + " · " + debugSafeUrl(url));
                 } else if (source == SOURCE_VK && url.contains("/@radiokp/lives")) {
                     vkLiveCardSelected = false;
                 }
@@ -677,8 +678,8 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                                 view.evaluateJavascript(AUTO_OPEN_VK_LIVE_SCRIPT, null);
                             }
                         }, 500L);
-                    } else if (isSelectedVkVideoPage(url)) {
-                        debugLog("VK", "video page detected; injecting single video probe");
+                    } else if (isSelectedVkVideoPage(url) && vkLiveCardSelected) {
+                        debugLog("VK", "explicitly selected LIVE video page detected; injecting single video probe");
                         view.postDelayed(() -> {
                             if (webView == view && currentSource == SOURCE_VK && !streamStarted) {
                                 view.evaluateJavascript(PROBE_CURRENT_VK_VIDEO_SCRIPT, null);
