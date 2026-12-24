@@ -766,7 +766,6 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                         + " · url=" + debugSafeUrl(url) + " · json=" + debugJsonShape(body));
             }
             boolean selectedVkVideo = source != SOURCE_VK
-                    || isVkLiveFeedPage(currentPageUrl)
                     || (vkLiveCardSelected && isSelectedVkVideoPage(currentPageUrl));
             boolean selectedRutubeMetadata = source != SOURCE_RUTUBE
                     || !url.contains("/api/video/")
@@ -892,24 +891,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
      * endpoint used by VK's player (al_video.php, act=show), then let Java accept
      * only the item whose player.params[0].live is 2.
      */
-    private static final String AUTO_OPEN_VK_LIVE_SCRIPT = "(function(){try{" +
-            "if(window.__radioKpLiveProbe)return;window.__radioKpLiveProbe=true;" +
-            "function idFrom(h){try{h=decodeURIComponent(String(h||''))}catch(e){}" +
-            "var m=h.match(/(?:video|live)(-?[0-9]+)_([0-9]+)/i);if(m)return m[1]+'_'+m[2];" +
-            "try{var u=new URL(h,location.href),o=u.searchParams.get('oid'),i=u.searchParams.get('id');if(o&&i)return o+'_'+i}catch(e){}return null;}" +
-            "function collect(){var ids=[],seen={};function add(h){var id=idFrom(h);if(id&&!seen[id]&&ids.length<" + MAX_VK_PROBE_IDS + "){seen[id]=1;ids.push(id);}}" +
-            "try{var anchors=[].slice.call(document.querySelectorAll('a[href]'));" +
-            "anchors.forEach(function(a){var p=a,hit=false;for(var d=0;p&&d<6;d++,p=p.parentElement){var t=(p.innerText||p.textContent||'').toLowerCase().replace(/\\s+/g,' ');if(t.length<1200&&(t.indexOf('радио кп')>=0||t.indexOf('радио комсомольская правда')>=0||t.indexOf('комсомольская правда')>=0)){hit=true;break;}}if(hit)add(a.href);});" +
-            "anchors.forEach(function(a){add(a.href);});" +
-            "var html=document.documentElement?document.documentElement.innerHTML:'';" +
-            "var re=/(?:video|live)(-?[0-9]+)_([0-9]+)/ig,m;while((m=re.exec(html))&&ids.length<" + MAX_VK_PROBE_IDS + ")add(m[0]);" +
-            "}catch(e){}return ids;}" +
-            "async function probe(){var ids=[],seen={};for(var pass=0;pass<12;pass++){var found=collect();found.forEach(function(id){if(!seen[id]&&ids.length<" + MAX_VK_PROBE_IDS + "){seen[id]=1;ids.push(id);}});if(ids.length>=" + MAX_VK_PROBE_IDS + ")break;await new Promise(function(r){setTimeout(r,600)});}" +
-            "if(window.AudioBridge)window.AudioBridge.onVkProbeCandidateCount(ids.length);" +
-            "if(!ids.length){if(window.AudioBridge)window.AudioBridge.onVkProbeFinished('В LIVE-разделе не найдено ссылок на видеокарточки');return;}" +
-            "if(window.AudioBridge)window.AudioBridge.onVkProbeCandidates(JSON.stringify(ids));}" +
-            "setTimeout(probe,300);" +
-            "}catch(e){if(window.AudioBridge)window.AudioBridge.onVkProbeFinished('Ошибка запуска VK API probe: '+String(e));}})();";
+    private static final String AUTO_OPEN_VK_LIVE_SCRIPT = "(function(){try{\nif(window.__radioKpLiveProbe)return;window.__radioKpLiveProbe=true;\nfunction norm(s){return String(s||'').replace(/\\s+/g,' ').trim().toLowerCase();}\nfunction idFrom(h){try{h=decodeURIComponent(String(h||''))}catch(e){}\nvar m=h.match(/(?:video|live)(-?[0-9]+)_([0-9]+)/i);if(m)return m[1]+'_'+m[2];\ntry{var u=new URL(h,location.href),o=u.searchParams.get('oid'),i=u.searchParams.get('id');if(o&&i)return o+'_'+i}catch(e){}return null;}\nfunction liveBadge(el){\nvar values=[el.innerText,el.textContent,el.getAttribute('aria-label'),el.getAttribute('title')];\nvar t=norm(values.filter(Boolean).join(' '));\nreturn /^(?:live|в эфире|сейчас в эфире|прямой эфир|прямая трансляция|эфир ид[её]т|live now)(?:[·•-]?(?:\\s*)(?:\\d{1,2}:\\d{2}|сейчас|now))?$/.test(t);\n}\nfunction channelCardText(p){\nvar t=norm(p.innerText||p.textContent||'');\nreturn t.length>0&&t.length<2400&&/радио\\s*[«\"']?\\s*(?:комсомольская\\s+правда|кп)/i.test(t)?t:'';\n}\nfunction scan(){\ntry{\nvar nodes=[].slice.call(document.querySelectorAll('[class*=live],[data-testid*=live],[aria-label],[title],span,div'));\nfor(var i=0;i<nodes.length;i++){\nvar badge=nodes[i];if(!liveBadge(badge))continue;\ntry{var rect=badge.getBoundingClientRect();if(!rect.width&&!rect.height)continue;}catch(e){}\nfor(var p=badge,d=0;p&&d<14;d++,p=p.parentElement){\nvar cardText=channelCardText(p);if(!cardText)continue;\nvar links=[];\nif(p.matches&&p.matches('a[href]'))links.push(p);\nif(p.querySelectorAll)links=links.concat([].slice.call(p.querySelectorAll('a[href]')));\nvar chosen=null;\nfor(var j=0;j<links.length;j++){if(idFrom(links[j].href)){chosen=links[j];break;}}\nif(chosen){\nif(window.AudioBridge)window.AudioBridge.onSelectedVkVideoUrl(chosen.href,cardText.slice(0,320));\nchosen.click();return true;\n}\n}\n}\n}catch(e){}\nreturn false;\n}\nvar tries=0;\nfunction tick(){if(scan())return;if(++tries<45)setTimeout(tick,1000);else if(window.AudioBridge)window.AudioBridge.onLiveScanFailed();}\nsetTimeout(tick,1300);\n}catch(e){if(window.AudioBridge)window.AudioBridge.onLiveScanFailed();}})();";
 
     private static final String PROBE_CURRENT_VK_VIDEO_SCRIPT = "(function(){try{" +
             "var h=location.href;try{h=decodeURIComponent(h)}catch(e){};var m=h.match(/(?:video|live)(-?[0-9]+)_([0-9]+)/i);" +
@@ -1059,11 +1041,14 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     private final class StreamBridge {
         private final int source;
         StreamBridge(int source) { this.source = source; }
-        @JavascriptInterface public void onSelectedVkVideoUrl(String url) {
+        @JavascriptInterface public void onSelectedVkVideoUrl(String url, String cardText) {
             if (source != SOURCE_VK || source != currentSource || source != webSource || !isSelectedVkVideoPage(url)) return;
             vkLiveCardSelected = true;
+            vkSelectedVideoUrl = url;
             currentPageUrl = url;
-            debugLog("VK_SELECTION", "selected page=" + debugSafeUrl(url));
+            debugLog("VK_SELECTION", "explicit LIVE badge · card=" + safeShort(cardText, 320)
+                    + " · selected page=" + debugSafeUrl(url));
+            setVkDiagnostic("Найдена карточка с меткой LIVE · проверяю статус эфира VK");
         }
         @JavascriptInterface public void onLiveScanFailed() {
             debugLog("VK_SCAN_FAIL", "scanner reports no LIVE card");
@@ -1080,7 +1065,8 @@ public final class MainActivity extends Activity implements AudioPlaybackService
             setVkDiagnostic("LIVE-лента открыта · найдено видеокарточек: " + count + " · проверяю их через VK API");
         }
         @JavascriptInterface public void onVkProbeCandidates(String json) {
-            if (source != SOURCE_VK || source != currentSource || source != webSource || streamStarted || vkProbeRunning) return;
+            if (source != SOURCE_VK || source != currentSource || source != webSource || streamStarted || vkProbeRunning
+                    || !vkLiveCardSelected || !isSelectedVkVideoPage(currentPageUrl)) return;
             ArrayList<String> ids = new ArrayList<>();
             try {
                 JSONArray array = new JSONArray(json == null ? "[]" : json);
@@ -1100,6 +1086,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         }
         @JavascriptInterface public boolean onVkProbeResponse(String videoId, int httpCode, String body) {
             if (source != SOURCE_VK || source != currentSource || source != webSource || streamStarted
+                    || !vkLiveCardSelected || !isSelectedVkVideoPage(currentPageUrl)
                     || body == null || body.length() > 4 * 1024 * 1024) return false;
             ArrayList<String> streams = extractVkHlsUrls(body);
             ArrayList<String> dash = extractVkDashUrls(body);
@@ -1134,8 +1121,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         @JavascriptInterface public void onVkWebResponse(String method, String url, int httpCode, String body) {
             if (source != SOURCE_VK || source != currentSource || source != webSource
                     || body == null || body.length() > 4 * 1024 * 1024) return;
-            if (!isVkLiveFeedPage(currentPageUrl)
-                    && (!vkLiveCardSelected || !isSelectedVkVideoPage(currentPageUrl))) return;
+            if (!vkLiveCardSelected || !isSelectedVkVideoPage(currentPageUrl)) return;
             String signature = String.valueOf(method) + "|" + String.valueOf(url) + "|" + body.length() + "|" + body.hashCode();
             boolean fresh;
             synchronized (vkWebResponseSeen) {
@@ -1157,8 +1143,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         }
         @JavascriptInterface public void onPossibleStreamText(String body) {
             if (body == null || body.length() > 4 * 1024 * 1024 || source != currentSource || source != webSource) return;
-            if (source == SOURCE_VK && !isVkLiveFeedPage(currentPageUrl)
-                    && (!vkLiveCardSelected || !isSelectedVkVideoPage(currentPageUrl))) return;
+            if (source == SOURCE_VK && (!vkLiveCardSelected || !isSelectedVkVideoPage(currentPageUrl))) return;
             ArrayList<String> streams = source == SOURCE_VK ? extractVkHlsUrls(body) : extractRutubeLiveHlsUrls(body);
             if (source == SOURCE_VK) {
                 debugLog("VK_PLAYER_TEXT", "bodyBytes=" + body.length()
@@ -2279,7 +2264,13 @@ public final class MainActivity extends Activity implements AudioPlaybackService
 
     private void handleStreamResolved(ArrayList<String> hlsUrls, ArrayList<String> dashUrls, int source, long discoveredStartTimeMs) {
         if (((hlsUrls == null || hlsUrls.isEmpty()) && (dashUrls == null || dashUrls.isEmpty()))
-                || source != currentSource || source != webSource || streamStarted) return;
+                || source != currentSource || source != webSource || streamStarted
+                || (source == SOURCE_VK && (!vkLiveCardSelected || !isSelectedVkVideoPage(currentPageUrl)))) {
+            if (source == SOURCE_VK && !streamStarted) {
+                debugLog("VK_STREAM_REJECT", "stream blocked: no selected explicit-LIVE card · page=" + debugSafeUrl(currentPageUrl));
+            }
+            return;
+        }
         ArrayList<String> safeHls = hlsUrls == null ? new ArrayList<>() : hlsUrls;
         ArrayList<String> safeDash = dashUrls == null ? new ArrayList<>() : dashUrls;
         String primaryUrl = !safeHls.isEmpty() ? safeHls.get(0) : safeDash.get(0);
