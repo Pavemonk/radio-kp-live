@@ -2042,17 +2042,11 @@ public final class MainActivity extends Activity implements AudioPlaybackService
 
     private static boolean hasExplicitActiveVkLiveState(String body) {
         if (body == null || body.isEmpty()) return false;
-        Object parsed = parseJsonBody(body);
-        JSONObject playerData = findVkAlVideoPlayerData(parsed);
-        if (playerData != null) return isVkAlVideoLive(playerData);
-        if (containsExplicitActiveVkLiveState(parsed, 0)) return true;
-        String normalized = body.replace("\\/", "/").replace("\\u002f", "/")
-                .replace("\\u002F", "/");
-        return Pattern.compile(
-                "[\\\"']live[\\\"']\\s*:\\s*[\\\"']?2[\\\"']?(?=\\s*[,}\\]])"
-                + "|[\\\"']live_status[\\\"']\\s*:\\s*[\\\"'](?:started|is_live)[\\\"']"
-                + "|[\\\"'](?:is_live|is_livestream)[\\\"']\\s*:\\s*(?:true|1)",
-                Pattern.CASE_INSENSITIVE).matcher(normalized).find();
+        // For playable DASH, require the same canonical al_video player state
+        // used by the native HLS probe. A live marker elsewhere in a feed page
+        // must not authorize an unrelated archived manifest.
+        JSONObject playerData = findVkAlVideoPlayerData(parseJsonBody(body));
+        return playerData != null && isVkAlVideoLive(playerData);
     }
 
     private static boolean containsExplicitActiveVkLiveState(Object node, int depth) {
