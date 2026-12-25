@@ -979,12 +979,17 @@ public final class MainActivity extends Activity implements AudioPlaybackService
             InputStream response = code >= 400 ? connection.getErrorStream() : connection.getInputStream();
             byte[] bytes = response == null ? new byte[0] : readAll(response, 4 * 1024 * 1024);
             String body = new String(bytes, StandardCharsets.UTF_8);
-            ArrayList<String> streams = code >= 200 && code < 300
+            Object parsed = parseJsonBody(body);
+            JSONObject playerData = findVkAlVideoPlayerData(parsed);
+            boolean canonicalActiveLive = code >= 200 && code < 300
+                    && playerData != null && isVkAlVideoLive(playerData);
+            ArrayList<String> streams = canonicalActiveLive
                     ? extractVkHlsUrls(body) : new ArrayList<>();
             String type = connection.getContentType();
             String summary = "HTTP " + code + " · " + (type == null ? "без Content-Type" : type)
                     + " · bytes=" + bytes.length
-                    + " · " + findVkLiveStateSummary(body) + " · HLS " + streams.size()
+                    + " · canonicalLive=" + canonicalActiveLive + " · " + findVkLiveStateSummary(body)
+                    + " · HLS " + streams.size()
                     + " · cookie=" + (cookie == null || cookie.isEmpty() ? "нет" : "есть")
                     + " · " + debugJsonShape(body);
             long liveStart = streams.isEmpty() ? 0L : extractLiveStartTimeMs(body, SOURCE_VK);
@@ -998,57 +1003,85 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     }
 
     private void probeVkVideosNative(ArrayList<String> videoIds, int expectedAttemptId) {
-        debugLog("VK_PROBE_START", "videoIds=" + videoIds.size() + " · parallel=" + VK_PROBE_PARALLELISM
-                + " · IDs=" + videoIds + " · attempt=" + expectedAttemptId);
+        debugLog("VK_PROBE_START", "videoIds=" + videoIds.size()
+                + " · batchParallel=" + VK_PROBE_PARALLELISM
+                + " · order=LIVE feed DOM order · IDs=" + videoIds + " · attempt=" + expectedAttemptId);
         Thread worker = new Thread(() -> {
             String cookie = CookieManager.getInstance().getCookie(VK_API_ENDPOINT);
             if (cookie == null || cookie.isEmpty()) cookie = CookieManager.getInstance().getCookie(VK_LIVES_URL);
             final String requestCookie = cookie;
             int checked = 0;
             String lastResult = "ответа нет";
-            ExecutorService pool = Executors.newFixedThreadPool(Math.min(VK_PROBE_PARALLELISM, videoIds.size()));
+            ExecutorService pool = Executors.newFixedThreadPool(Math.min(VK_PROBE_PARALLELISM, Math.max(1, videoIds.size())));
             CompletionService<VkProbeResult> completed = new ExecutorCompletionService<>(pool);
-            int submitted = 0;
-            for (String videoId : videoIds) {
-                if (expectedAttemptId != attemptId || currentSource != SOURCE_VK || webSource != SOURCE_VK || streamStarted) break;
-                completed.submit(() -> requestVkVideoNative(videoId, requestCookie));
-                submitted++;
-            }
-            pool.shutdown();
-            long deadline = System.currentTimeMillis() + 42000L;
+            long startedAt = System.currentTimeMillis();
+            long deadline = startedAt + 42000L;
+            boolean selected = false;
             try {
-                while (checked < submitted
+                for (int batchStart = 0; batchStart < videoIds.size()
                         && expectedAttemptId == attemptId && currentSource == SOURCE_VK
-                        && webSource == SOURCE_VK && !streamStarted) {
-                    long remaining = deadline - System.currentTimeMillis();
-                    if (remaining <= 0L) break;
-                    Future<VkProbeResult> future = completed.poll(remaining, TimeUnit.MILLISECONDS);
-                    if (future == null) break;
-                    VkProbeResult result = future.get();
-                    checked++;
-                    lastResult = result.videoId + " · " + result.summary;
-                    debugLog("VK_AL_VIDEO", "id=" + result.videoId + " · " + result.summary
-                            + " · hlsHosts=" + debugCandidateHosts(result.streams));
-                    if (!result.streams.isEmpty()
-                            && expectedAttemptId == attemptId && currentSource == SOURCE_VK && !streamStarted) {
-                        vkSelectedVideoUrl = "https://vkvideo.ru/video" + result.videoId;
-                        currentPageUrl = vkSelectedVideoUrl;
-                        vkLiveCardSelected = true;
-                        setVkDiagnostic("Найден активный эфир · " + lastResult + " · запускаю аудио");
-                        handleStreamResolved(result.streams, new ArrayList<>(), SOURCE_VK, result.liveStartMs);
+                        && webSource == SOURCE_VK && !streamStarted && !selected;
+                     batchStart += VK_PROBE_PARALLELISM) {
+                    int batchEnd = Math.min(videoIds.size(), batchStart + VK_PROBE_PARALLELISM);
+                    HashMap<String, VkProbeResult> batchResults = new HashMap<>();
+                    int submitted = 0;
+                    for (int i = batchStart; i < batchEnd; i++) {
+                        if (expectedAttemptId != attemptId || currentSource != SOURCE_VK
+                                || webSource != SOURCE_VK || streamStarted) break;
+                        final String videoId = videoIds.get(i);
+                        completed.submit(() -> requestVkVideoNative(videoId, requestCookie));
+                        submitted++;
+                    }
+                    int received = 0;
+                    while (received < submitted && expectedAttemptId == attemptId
+                            && currentSource == SOURCE_VK && webSource == SOURCE_VK && !streamStarted) {
+                        long remaining = deadline - System.currentTimeMillis();
+                        if (remaining <= 0L) break;
+                        Future<VkProbeResult> future = completed.poll(remaining, TimeUnit.MILLISECONDS);
+                        if (future == null) break;
+                        VkProbeResult result = future.get();
+                        batchResults.put(result.videoId, result);
+                        received++;
+                    }
+                    // Select by the channel-feed order, never by whichever CDN/API request answered first.
+                    for (int i = batchStart; i < batchStart + submitted; i++) {
+                        VkProbeResult result = batchResults.get(videoIds.get(i));
+                        if (result == null) continue;
+                        checked++;
+                        lastResult = result.videoId + " · " + result.summary;
+                        debugLog("VK_AL_VIDEO", "feedOrder=" + i + " · id=" + result.videoId
+                                + " · " + result.summary + " · hlsHosts=" + debugCandidateHosts(result.streams));
+                        if (!result.streams.isEmpty()
+                                && expectedAttemptId == attemptId && currentSource == SOURCE_VK && !streamStarted) {
+                            vkSelectedVideoUrl = "https://vkvideo.ru/video" + result.videoId;
+                            currentPageUrl = vkSelectedVideoUrl;
+                            vkLiveCardSelected = true;
+                            setVkDiagnostic("Найден активный эфир · порядок карточки " + (i + 1)
+                                    + " · " + lastResult + " · запускаю аудио");
+                            handleStreamResolved(result.streams, new ArrayList<>(), SOURCE_VK, result.liveStartMs);
+                            selected = true;
+                            break;
+                        }
+                    }
+                    if (received < submitted) {
+                        debugLog("VK_PROBE_BATCH_TIMEOUT", "batch=" + batchStart + "-" + (batchEnd - 1)
+                                + " · received=" + received + "/" + submitted);
                         break;
                     }
                 }
             } catch (Exception error) {
-                lastResult = error.getClass().getSimpleName();
+                lastResult = error.getClass().getSimpleName() + " · " + safeShort(error.getMessage(), 160);
+                debugLog("VK_PROBE_ERROR", lastResult);
             } finally {
                 pool.shutdownNow();
             }
             if (expectedAttemptId == attemptId && currentSource == SOURCE_VK && !streamStarted) {
                 debugLog("VK_PROBE_END", "checked=" + checked + "/" + videoIds.size()
-                        + " · last=" + lastResult + " · elapsedMs=" + (System.currentTimeMillis() - (deadline - 42000L)));
+                        + " · selected=" + selected + " · last=" + lastResult
+                        + " · elapsedMs=" + (System.currentTimeMillis() - startedAt));
                 setVkDiagnostic("Проверено " + checked + " из " + videoIds.size()
-                        + " видео · активный live=2 не найден · " + lastResult);
+                        + " видео по порядку ленты · активный live=2 "
+                        + (selected ? "найден" : "не найден") + " · " + lastResult);
             }
             vkProbeRunning = false;
         }, "RadioKp-VkNativeProbe");
@@ -1101,6 +1134,12 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         @JavascriptInterface public boolean onVkProbeResponse(String videoId, int httpCode, String body) {
             if (source != SOURCE_VK || source != currentSource || source != webSource || streamStarted
                     || body == null || body.length() > 4 * 1024 * 1024) return false;
+            JSONObject canonicalPlayerData = findVkAlVideoPlayerData(parseJsonBody(body));
+            if (canonicalPlayerData == null || !isVkAlVideoLive(canonicalPlayerData)) {
+                debugLog("VK_AL_VIDEO_REJECT", "id=" + videoId + " · HTTP " + httpCode
+                        + " · rejected: canonical player.params[0].live != 2 · " + findVkLiveStateSummary(body));
+                return false;
+            }
             ArrayList<String> streams = extractVkHlsUrls(body);
             ArrayList<String> dash = extractVkDashUrls(body);
             ArrayList<String> diagnosticDash = extractVkDiagnosticDashUrls(body);
@@ -1211,29 +1250,40 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         LinkedHashSet<String> urls = new LinkedHashSet<>();
         if (body == null || body.isEmpty()) return new ArrayList<>(urls);
         Object parsed = parseJsonBody(body);
-        collectVkLiveDiscoverFields(parsed, urls, 0);
+        collectVkLiveDiscoverFields(parsed, urls, false, 0);
         return new ArrayList<>(urls);
     }
 
-    private static void collectVkLiveDiscoverFields(Object node, LinkedHashSet<String> urls, int depth) {
+    /**
+     * video.getVideoDiscover can include entries from the channel history.
+     * An hls_live-looking URL is not sufficient: only accept it below an
+     * explicit active-live marker. Ended/recorded states cancel inherited state.
+     */
+    private static void collectVkLiveDiscoverFields(Object node, LinkedHashSet<String> urls,
+                                                     boolean inheritedLive, int depth) {
         if (node == null || depth > 16 || urls.size() >= MAX_HLS_CANDIDATES) return;
         if (node instanceof JSONObject) {
             JSONObject object = (JSONObject) node;
+            int state = getVkLiveState(object);
+            if (state < 0) return;
+            boolean active = inheritedLive || state > 0;
             Object liveHls = object.opt("hls_live");
-            if (liveHls instanceof String) addHlsCandidate((String) liveHls, SOURCE_VK, urls);
+            if (active && liveHls instanceof String) {
+                addHlsCandidate((String) liveHls, SOURCE_VK, urls);
+            }
             JSONArray names = object.names();
             if (names != null) {
                 for (int i = 0; i < names.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
                     String name = names.optString(i);
                     if (!"hls_live_playback".equalsIgnoreCase(name)) {
-                        collectVkLiveDiscoverFields(object.opt(name), urls, depth + 1);
+                        collectVkLiveDiscoverFields(object.opt(name), urls, active, depth + 1);
                     }
                 }
             }
         } else if (node instanceof JSONArray) {
             JSONArray array = (JSONArray) node;
             for (int i = 0; i < array.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
-                collectVkLiveDiscoverFields(array.opt(i), urls, depth + 1);
+                collectVkLiveDiscoverFields(array.opt(i), urls, inheritedLive, depth + 1);
             }
         }
     }
@@ -1383,52 +1433,66 @@ public final class MainActivity extends Activity implements AudioPlaybackService
             String json = extractBalancedJsonArray(body, open);
             if (json == null) continue;
             try {
-                collectVkPrefetchEntries(new JSONArray(json), urls, 0);
+                collectVkPrefetchEntries(new JSONArray(json), urls, false, 0);
             } catch (Exception ignored) { }
         }
     }
 
-    private static void collectVkPrefetchEntries(Object node, LinkedHashSet<String> urls, int depth) {
+    private static void collectVkPrefetchEntries(Object node, LinkedHashSet<String> urls,
+                                                 boolean inheritedLive, int depth) {
         if (node == null || depth > 16 || urls.size() >= MAX_HLS_CANDIDATES) return;
         if (node instanceof JSONObject) {
             JSONObject object = (JSONObject) node;
+            int state = getVkLiveState(object);
+            if (state < 0) return;
+            boolean active = inheritedLive || state > 0;
             String method = object.optString("method", "");
             if ("video.get".equalsIgnoreCase(method)) {
-                collectVkVideoGetFiles(object.opt("response"), urls, depth + 1);
+                Object response = object.opt("response");
+                if (active || containsExplicitActiveVkLiveState(response, depth + 1)) {
+                    collectVkVideoGetFiles(response, urls, true, depth + 1);
+                }
             }
             JSONArray names = object.names();
             if (names != null) {
                 for (int i = 0; i < names.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
-                    collectVkPrefetchEntries(object.opt(names.optString(i)), urls, depth + 1);
+                    collectVkPrefetchEntries(object.opt(names.optString(i)), urls, active, depth + 1);
                 }
             }
         } else if (node instanceof JSONArray) {
             JSONArray array = (JSONArray) node;
             for (int i = 0; i < array.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
-                collectVkPrefetchEntries(array.opt(i), urls, depth + 1);
+                collectVkPrefetchEntries(array.opt(i), urls, inheritedLive, depth + 1);
             }
         }
     }
 
-    private static void collectVkVideoGetFiles(Object node, LinkedHashSet<String> urls, int depth) {
+    private static void collectVkVideoGetFiles(Object node, LinkedHashSet<String> urls,
+                                               boolean inheritedLive, int depth) {
         if (node == null || depth > 18 || urls.size() >= MAX_HLS_CANDIDATES) return;
         if (node instanceof JSONObject) {
             JSONObject object = (JSONObject) node;
+            int state = getVkLiveState(object);
+            if (state < 0) return;
+            boolean active = inheritedLive || state > 0;
             JSONObject files = object.optJSONObject("files");
-            if (files != null && !files.has("hls_ondemand")) {
-                Object hls = files.opt("hls");
-                if (hls instanceof String) addHlsCandidate((String) hls, SOURCE_VK, urls);
+            if (files != null) {
+                int filesState = getVkLiveState(files);
+                if (filesState >= 0 && (active || filesState > 0) && !files.has("hls_ondemand")) {
+                    Object hls = files.opt("hls");
+                    if (hls instanceof String) addHlsCandidate((String) hls, SOURCE_VK, urls);
+                }
             }
             JSONArray names = object.names();
             if (names != null) {
                 for (int i = 0; i < names.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
-                    collectVkVideoGetFiles(object.opt(names.optString(i)), urls, depth + 1);
+                    collectVkVideoGetFiles(object.opt(names.optString(i)), urls, active, depth + 1);
                 }
             }
         } else if (node instanceof JSONArray) {
             JSONArray array = (JSONArray) node;
             for (int i = 0; i < array.length() && urls.size() < MAX_HLS_CANDIDATES; i++) {
-                collectVkVideoGetFiles(array.opt(i), urls, depth + 1);
+                collectVkVideoGetFiles(array.opt(i), urls, inheritedLive, depth + 1);
             }
         }
     }
@@ -1976,9 +2040,49 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         }
     }
 
+    private static boolean hasExplicitActiveVkLiveState(String body) {
+        if (body == null || body.isEmpty()) return false;
+        Object parsed = parseJsonBody(body);
+        JSONObject playerData = findVkAlVideoPlayerData(parsed);
+        if (playerData != null) return isVkAlVideoLive(playerData);
+        if (containsExplicitActiveVkLiveState(parsed, 0)) return true;
+        String normalized = body.replace("\\/", "/").replace("\\u002f", "/")
+                .replace("\\u002F", "/");
+        return Pattern.compile(
+                "[\\\"']live[\\\"']\\s*:\\s*[\\\"']?2[\\\"']?(?=\\s*[,}\\]])"
+                + "|[\\\"']live_status[\\\"']\\s*:\\s*[\\\"'](?:started|is_live)[\\\"']"
+                + "|[\\\"'](?:is_live|is_livestream)[\\\"']\\s*:\\s*(?:true|1)",
+                Pattern.CASE_INSENSITIVE).matcher(normalized).find();
+    }
+
+    private static boolean containsExplicitActiveVkLiveState(Object node, int depth) {
+        if (node == null || depth > 18) return false;
+        if (node instanceof JSONObject) {
+            JSONObject object = (JSONObject) node;
+            int state = getVkLiveState(object);
+            if (state > 0) return true;
+            if (state < 0) return false;
+            JSONArray names = object.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    if (containsExplicitActiveVkLiveState(object.opt(names.optString(i)), depth + 1)) return true;
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            for (int i = 0; i < array.length(); i++) {
+                if (containsExplicitActiveVkLiveState(array.opt(i), depth + 1)) return true;
+            }
+        } else if (node instanceof String) {
+            Object nested = parseJsonBody((String) node);
+            if (nested != null && containsExplicitActiveVkLiveState(nested, depth + 1)) return true;
+        }
+        return false;
+    }
+
     private static ArrayList<String> extractVkDashUrls(String body) {
         LinkedHashSet<String> urls = new LinkedHashSet<>();
-        if (body == null || body.isEmpty()) return new ArrayList<>(urls);
+        if (body == null || body.isEmpty() || !hasExplicitActiveVkLiveState(body)) return new ArrayList<>(urls);
 
         // VK uses DASH URLs such as /dash/<id>/stream.manifest/.../video.
         // They are valid MPD manifests even though the URL does not end in .mpd.
