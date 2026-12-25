@@ -782,9 +782,12 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 });
             }
             if (liveDurationMs > 0L) runOnUiThread(() -> acceptLiveDuration(liveDurationMs, source));
+            // The channel discovery response is only a candidate index.
+            // Never play a stream found in the feed payload itself; resolve each
+            // candidate through al_video.php and require canonical live=2 there.
             ArrayList<String> resolved = selectedSourceMetadata
                     ? (source == SOURCE_VK
-                        ? (url.contains("video.getVideoDiscover") ? extractVkLiveDiscoverHlsUrls(body) : extractVkHlsUrls(body))
+                        ? (url.contains("video.getVideoDiscover") ? new ArrayList<>() : extractVkHlsUrls(body))
                         : extractRutubeLiveHlsUrls(body))
                     : new ArrayList<>();
             ArrayList<String> dashResolved = source == SOURCE_RUTUBE && selectedSourceMetadata
@@ -1043,6 +1046,12 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                         batchResults.put(result.videoId, result);
                         received++;
                     }
+                    if (received < submitted) {
+                        debugLog("VK_PROBE_BATCH_TIMEOUT", "batch=" + batchStart + "-" + (batchEnd - 1)
+                                + " · received=" + received + "/" + submitted
+                                + " · incomplete batch not eligible for selection");
+                        break;
+                    }
                     // Select by the channel-feed order, never by whichever CDN/API request answered first.
                     for (int i = batchStart; i < batchStart + submitted; i++) {
                         VkProbeResult result = batchResults.get(videoIds.get(i));
@@ -1062,11 +1071,6 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                             selected = true;
                             break;
                         }
-                    }
-                    if (received < submitted) {
-                        debugLog("VK_PROBE_BATCH_TIMEOUT", "batch=" + batchStart + "-" + (batchEnd - 1)
-                                + " · received=" + received + "/" + submitted);
-                        break;
                     }
                 }
             } catch (Exception error) {
@@ -1563,11 +1567,8 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 || "1".equals(String.valueOf(isLive))) return 1;
         if (Boolean.FALSE.equals(isLive) || "false".equalsIgnoreCase(String.valueOf(isLive))
                 || "0".equals(String.valueOf(isLive))) return -1;
-        Object isLivestream = object.opt("is_livestream");
-        if (Boolean.TRUE.equals(isLivestream) || "true".equalsIgnoreCase(String.valueOf(isLivestream))
-                || "1".equals(String.valueOf(isLivestream))) return 1;
-        if (Boolean.FALSE.equals(isLivestream) || "false".equalsIgnoreCase(String.valueOf(isLivestream))
-                || "0".equals(String.valueOf(isLivestream))) return -1;
+        // is_livestream classifies the video as a livestream recording/type;
+        // it does not prove that the broadcast is still running now.
         return 0;
     }
 
