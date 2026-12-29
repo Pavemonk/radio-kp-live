@@ -133,6 +133,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     private int vkQualityKbps = 64;
     private int rutubeQualityKbps = 64;
     private int radioQualityKbps = 64;
+    private int youtubeQualityKbps = 64;
     private int attemptedSourcesMask = 0;
     private volatile int attemptId = 0;
     private long liveStartEpochMs = 0L;
@@ -168,8 +169,9 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
             playbackService = ((AudioPlaybackService.LocalBinder) service).getService();
             playbackService.setPlaybackStateListener(MainActivity.this);
-            playbackService.setMaxAudioBitrate(currentSource == SOURCE_RUTUBE ? rutubeQualityKbps :
-                    (currentSource == SOURCE_RADIO ? radioQualityKbps : vkQualityKbps));
+            playbackService.setMaxAudioBitrate(currentSource == SOURCE_YOUTUBE ? youtubeQualityKbps :
+                    (currentSource == SOURCE_RUTUBE ? rutubeQualityKbps :
+                    (currentSource == SOURCE_RADIO ? radioQualityKbps : vkQualityKbps)));
             if (playbackService.hasStream()) {
                 liveSessionActive = true;
                 isPlaying = playbackService.isPlaying();
@@ -196,6 +198,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         vkQualityKbps = preferences.getInt("vk_quality_kbps", 64);
         rutubeQualityKbps = preferences.getInt("rutube_quality_kbps", 64);
         radioQualityKbps = preferences.getInt("radio_quality_kbps", 64);
+        youtubeQualityKbps = preferences.getInt("youtube_quality_kbps", 64);
         loadCustomYouTubeSources();
         liveStartEpochMs = preferences.getLong("live_start_epoch_ms", 0L);
         sessionStartEpochMs = preferences.getLong("session_start_epoch_ms", 0L);
@@ -2498,11 +2501,40 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         platformLabel.setGravity(Gravity.RIGHT);
         tile.addView(platformLabel, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView titleView = text(title, 15, Color.WHITE, true);
+        String logoText;
+        int logoColor;
+        if ("VK".equalsIgnoreCase(platform)) {
+            logoText = "vk";
+            logoColor = Color.rgb(0, 119, 255);
+        } else if ("RUTUBE".equalsIgnoreCase(platform)) {
+            logoText = "Ru";
+            logoColor = Color.rgb(108, 48, 174);
+        } else if ("РАДИО".equalsIgnoreCase(platform)) {
+            logoText = "КП";
+            logoColor = Color.rgb(224, 83, 40);
+        } else {
+            logoText = "▶";
+            logoColor = Color.rgb(235, 35, 48);
+        }
+        TextView logo = text(logoText, 16, Color.WHITE, true);
+        logo.setGravity(Gravity.CENTER);
+        logo.setBackground(roundRect(logoColor, dp(9), logoColor, 0));
+        logo.setContentDescription(platform + " — логотип источника");
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(38)));
+
+        TextView titleView = text(title, 14, Color.WHITE, true);
         titleView.setMaxLines(2);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-1, -2);
-        titleLp.topMargin = dp(8);
-        tile.addView(titleView, titleLp);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        titleLp.leftMargin = dp(10);
+        titleRow.addView(titleView, titleLp);
+        LinearLayout.LayoutParams titleRowLp = new LinearLayout.LayoutParams(-1, -2);
+        titleRowLp.topMargin = dp(8);
+        tile.addView(titleRow, titleRowLp);
 
         tile.setOnClickListener(v -> click.run());
         if (longClick != null) {
@@ -2641,6 +2673,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         elapsedView.setText("ПРОВЕРКА YOUTUBE");
         statusView.setText("Проверяю ссылку YouTube и ищу отдельную аудиодорожку…");
         debugLog("YOUTUBE_RESOLVE_START", "name=" + source.name + " · url=" + debugSafeUrl(source.url)
+                + " · qualityLimit=" + (youtubeQualityKbps <= 0 ? "auto" : youtubeQualityKbps + "kbps")
                 + " · attempt=" + requestAttempt);
 
         sourceTimeout = () -> {
@@ -2659,7 +2692,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
 
         Thread worker = new Thread(() -> {
             try {
-                YouTubeAudioResolver.Result result = YouTubeAudioResolver.resolve(source.url, 0);
+                YouTubeAudioResolver.Result result = YouTubeAudioResolver.resolve(source.url, youtubeQualityKbps);
                 handler.post(() -> {
                     if (requestAttempt != attemptId || currentSource != SOURCE_YOUTUBE || isFinishing()) return;
                     cancelSourceTimeout();
@@ -2683,17 +2716,17 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                         ArrayList<String> dash = new ArrayList<>();
                         dash.add(result.url);
                         startPlayerService(result.url, new ArrayList<>(), dash, source.url,
-                                displayName, 0, false, null, false, null);
+                                displayName, youtubeQualityKbps, false, null, false, null);
                         statusView.setText("Найден DASH с отдельным аудио. Запускаю звук…");
                     } else if (result.hls) {
                         ArrayList<String> hls = new ArrayList<>();
                         hls.add(result.url);
                         startPlayerService(result.url, hls, new ArrayList<>(), source.url,
-                                displayName, 0, false, null);
+                                displayName, youtubeQualityKbps, false, null);
                         statusView.setText("YouTube HLS найден. Выбираю отдельную аудиодорожку…");
                     } else {
                         startPlayerService(result.url, new ArrayList<>(), new ArrayList<>(), source.url,
-                                displayName, 0, false, null, true, result.mimeType);
+                                displayName, youtubeQualityKbps, false, null, true, result.mimeType);
                         statusView.setText("Найдена прямая аудиодорожка YouTube. Запускаю звук…");
                     }
                 });
@@ -2706,8 +2739,18 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                     liveProgress.setProgress(0);
                     elapsedView.setText("ОШИБКА YOUTUBE");
                     String detail = error.getMessage() == null ? error.getClass().getSimpleName() : safeShort(error.getMessage(), 240);
-                    statusView.setText("Не удалось получить отдельное аудио YouTube: " + detail);
-                    debugLog("YOUTUBE_RESOLVE_ERROR", error.getClass().getSimpleName() + " · " + detail);
+                    String errorText = (error.getClass().getSimpleName() + " " + detail).toLowerCase(Locale.ROOT);
+                    boolean botChallenge = error.getClass().getSimpleName().contains("NotBot")
+                            || errorText.contains("confirm that you're not a bot")
+                            || errorText.contains("confirm that you are not a bot")
+                            || errorText.contains("sign in to confirm");
+                    if (botChallenge) {
+                        statusView.setText("YouTube временно ограничил получение эфира и требует подтвердить, что запрос не от бота. Это произошло до запуска плеера. Попробуйте позже.");
+                        debugLog("YOUTUBE_BOT_CHALLENGE", error.getClass().getSimpleName() + " · " + detail);
+                    } else {
+                        statusView.setText("Не удалось получить отдельное аудио YouTube: " + detail);
+                        debugLog("YOUTUBE_RESOLVE_ERROR", error.getClass().getSimpleName() + " · " + detail);
+                    }
                     sourceTileActive = false;
                     updateControls();
                     renderCustomSourcesGrid();
@@ -2764,6 +2807,17 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         addRadioOptions(radioGroup, radioOptions, radioLabels, radioQualityKbps);
         panel.addView(radioGroup);
 
+        TextView youtubeTitle = text("Максимальный битрейт аудио YouTube", 14, Color.WHITE, true);
+        LinearLayout.LayoutParams youtubeTitleLp = new LinearLayout.LayoutParams(-1, -2);
+        youtubeTitleLp.topMargin = dp(14);
+        panel.addView(youtubeTitle, youtubeTitleLp);
+        RadioGroup youtubeGroup = new RadioGroup(this);
+        int[] youtubeOptions = {0, 32, 48, 64, 96, 128, 160, 192, 256, 320};
+        String[] youtubeLabels = {"Авто · максимум доступного", "32 кбит/с", "48 кбит/с", "64 кбит/с",
+                "96 кбит/с", "128 кбит/с", "160 кбит/с", "192 кбит/с", "256 кбит/с", "320 кбит/с"};
+        addRadioOptions(youtubeGroup, youtubeOptions, youtubeLabels, youtubeQualityKbps);
+        panel.addView(youtubeGroup);
+
         CheckBox autoStartBox = new CheckBox(this);
         autoStartBox.setText("Автозапуск при открытии приложения");
         autoStartBox.setTextColor(Color.WHITE);
@@ -2795,7 +2849,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         debugNoteLp.topMargin = dp(2);
         panel.addView(debugNote, debugNoteLp);
 
-        TextView note = text("Для VK и RuTube это верхний предел, если платформа отдаёт несколько аудиодорожек. Радио: 32 / 64 / 128 кбит/с (примерно 14 / 29 / 58 МБ за час).", 12, Color.rgb(150, 158, 171), false);
+        TextView note = text("Для YouTube лимит влияет на выбор аудио в DASH и прямых дорожках. Если доступна только одна отдельная HLS-дорожка, YouTube отдаёт её без переключения качества. Фактический битрейт оценивается по загружаемым аудиосегментам. Радио: 32 / 64 / 128 кбит/с (примерно 14 / 29 / 58 МБ за час).", 12, Color.rgb(150, 158, 171), false);
         LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(-1, -2);
         noteLp.topMargin = dp(12);
         panel.addView(note, noteLp);
@@ -2812,6 +2866,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                     vkQualityKbps = selectedRadioValue(vkGroup, videoOptions, vkQualityKbps);
                     rutubeQualityKbps = selectedRadioValue(rutubeGroup, videoOptions, rutubeQualityKbps);
                     radioQualityKbps = selectedRadioValue(radioGroup, radioOptions, radioQualityKbps);
+                    youtubeQualityKbps = selectedRadioValue(youtubeGroup, youtubeOptions, youtubeQualityKbps);
                     autoStart = autoStartBox.isChecked();
                     autoFailover = failoverBox.isChecked();
                     boolean wasVkDebugEnabled = vkDebugEnabled;
@@ -2820,6 +2875,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                             .putInt("vk_quality_kbps", vkQualityKbps)
                             .putInt("rutube_quality_kbps", rutubeQualityKbps)
                             .putInt("radio_quality_kbps", radioQualityKbps)
+                            .putInt("youtube_quality_kbps", youtubeQualityKbps)
                             .putBoolean("auto_start", autoStart)
                             .putBoolean("auto_failover", autoFailover)
                             .putBoolean("vk_debug_enabled", vkDebugEnabled)
@@ -2865,7 +2921,8 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         if (currentSource == SOURCE_RADIO) {
             startSource(SOURCE_RADIO, false); // restart on the actual 32/64/128 kbps endpoint
         } else {
-            playbackService.setMaxAudioBitrate(currentSource == SOURCE_RUTUBE ? rutubeQualityKbps : vkQualityKbps);
+            playbackService.setMaxAudioBitrate(currentSource == SOURCE_YOUTUBE ? youtubeQualityKbps :
+                    (currentSource == SOURCE_RUTUBE ? rutubeQualityKbps : vkQualityKbps));
         }
     }
 
