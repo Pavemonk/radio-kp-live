@@ -76,6 +76,8 @@ public final class AudioPlaybackService extends Service {
     public static final String EXTRA_MAX_AUDIO_BITRATE = "max_audio_bitrate_kbps";
     public static final String EXTRA_IS_MP3 = "is_mp3";
     public static final String EXTRA_COOKIE = "stream_cookie";
+    public static final String EXTRA_PROGRESSIVE_AUDIO = "progressive_audio";
+    public static final String EXTRA_AUDIO_MIME_TYPE = "audio_mime_type";
 
     private static final String CHANNEL_ID = "radio_kp_live_audio_v3";
     private static final int NOTIFICATION_ID = 6107;
@@ -174,6 +176,8 @@ public final class AudioPlaybackService extends Service {
     private String currentCookie = "";
     private String currentSourceName = "Радио КП";
     private boolean currentIsMp3 = false;
+    private boolean currentIsProgressiveAudio = false;
+    private String currentAudioMimeType = "audio/mp4";
     private int maxAudioBitrateKbps = 64;
     private static final int MAX_RADIO_RECONNECT_ATTEMPTS = 2;
     private int radioReconnectAttempts = 0;
@@ -512,6 +516,9 @@ public final class AudioPlaybackService extends Service {
             String sourceName = intent.getStringExtra(EXTRA_SOURCE_NAME);
             int quality = intent.getIntExtra(EXTRA_MAX_AUDIO_BITRATE, maxAudioBitrateKbps);
             boolean isMp3 = intent.getBooleanExtra(EXTRA_IS_MP3, false);
+            boolean progressiveAudio = intent.getBooleanExtra(EXTRA_PROGRESSIVE_AUDIO, false);
+            String audioMimeType = intent.getStringExtra(EXTRA_AUDIO_MIME_TYPE);
+            if (audioMimeType == null || audioMimeType.trim().isEmpty()) audioMimeType = "audio/mp4";
             currentCookie = intent.getStringExtra(EXTRA_COOKIE);
             if (currentCookie == null) currentCookie = "";
             ArrayList<String> suppliedCandidates = intent.getStringArrayListExtra(EXTRA_URL_CANDIDATES);
@@ -530,16 +537,24 @@ public final class AudioPlaybackService extends Service {
                     if (isAllowedDashStream(candidate) && !currentDashCandidateUrls.contains(candidate)) currentDashCandidateUrls.add(candidate);
                 }
             }
-            if (!isMp3 && currentCandidateUrls.isEmpty() && currentDashCandidateUrls.isEmpty() && isAllowedStream(url, false)) {
+            if (progressiveAudio && (!audioMimeType.toLowerCase(Locale.ROOT).startsWith("audio/")
+                    || !isAllowedStream(url, false, true))) {
+                notifyListener(false, "SOURCE_ERROR: YouTube не отдал проверенную аудиоссылку");
+                return START_NOT_STICKY;
+            }
+            if (!isMp3 && !progressiveAudio && currentCandidateUrls.isEmpty()
+                    && currentDashCandidateUrls.isEmpty() && isAllowedStream(url, false)) {
                 if (isDashManifest(url)) currentDashCandidateUrls.add(url); else currentCandidateUrls.add(url);
             }
-            if (!isAllowedStream(url, isMp3)) {
+            if (!isAllowedStream(url, isMp3, progressiveAudio)) {
                 notifyListener(false, "SOURCE_ERROR: недопустимый адрес потока");
                 return START_NOT_STICKY;
             }
             if (!isMp3 || !url.equals(currentUrl)) radioReconnectAttempts = 0;
             currentUrl = url;
             currentIsMp3 = isMp3;
+            currentIsProgressiveAudio = progressiveAudio;
+            currentAudioMimeType = audioMimeType;
             maxAudioBitrateKbps = quality;
             if (referer != null && !referer.trim().isEmpty()) currentReferer = referer;
             if (sourceName != null && !sourceName.trim().isEmpty()) currentSourceName = sourceName;
@@ -589,13 +604,16 @@ public final class AudioPlaybackService extends Service {
     private void playStream(String url) {
         handler.removeCallbacks(connectionTimeout);
         final int generation = ++streamGeneration;
-        fallbackHlsUrl = currentIsMp3 ? "" : url;
+        fallbackHlsUrl = (currentIsMp3 || currentIsProgressiveAudio) ? "" : url;
         usingOptimizedHls = false;
 
-        if (currentIsMp3) {
+        if (currentIsMp3 || currentIsProgressiveAudio) {
             usingOptimizedHls = false;
-            audioModeStatus = "Радиопоток MP3 без видеодорожки";
-            startProgressivePlayback(url, generation);
+            audioModeStatus = currentIsMp3
+                    ? "Радиопоток MP3 без видеодорожки"
+                    : "Прямая аудиодорожка YouTube без видеодорожки · " + currentAudioMimeType;
+            startProgressivePlayback(url, generation,
+                    currentIsMp3 ? MimeTypes.AUDIO_MPEG : currentAudioMimeType);
             return;
         }
 
@@ -642,7 +660,7 @@ public final class AudioPlaybackService extends Service {
         resolver.start();
     }
 
-    private void startProgressivePlayback(String url, int generation) {
+    private void startProgressivePlayback(String url, int generation, String mimeType) {
         try {
             if (generation != streamGeneration || player == null) return;
             dashPlayback = false;
@@ -650,7 +668,7 @@ public final class AudioPlaybackService extends Service {
                     .setUserAgent(USER_AGENT)
                     .setAllowCrossProtocolRedirects(true)
                     .setDefaultRequestProperties(createStreamHeaders());
-            MediaItem item = new MediaItem.Builder().setUri(url).setMimeType(MimeTypes.AUDIO_MPEG).build();
+            MediaItem item = new MediaItem.Builder().setUri(url).setMimeType(mimeType).build();
             ProgressiveMediaSource source = new ProgressiveMediaSource.Factory(httpFactory).createMediaSource(item);
             prepareAndPlay(source);
         } catch (Exception e) {
@@ -1518,8 +1536,11 @@ public final class AudioPlaybackService extends Service {
                 connection.setReadTimeout(7000);
                 connection.setRequestProperty("User-Agent", USER_AGENT);
                 connection.setRequestProperty("Referer", currentReferer);
-                connection.setRequestProperty("Origin", currentReferer.startsWith("https://rutube.ru")
-                        ? "https://rutube.ru" : "https://vkvideo.ru");
+                String origin = currentReferer.startsWith("https://rutube.ru")
+                        ? "https://rutube.ru"
+                        : (currentReferer.toLowerCase(Locale.ROOT).contains("youtube.com")
+                                ? "https://www.youtube.com" : "https://vkvideo.ru");
+                connection.setRequestProperty("Origin", origin);
                 connection.setRequestProperty("Accept", "application/dash+xml,application/xml,text/xml,*/*");
                 connection.setRequestProperty("Accept-Encoding", "identity");
                 int code = connection.getResponseCode();
@@ -1925,6 +1946,10 @@ public final class AudioPlaybackService extends Service {
     }
 
     private boolean isAllowedStream(String url, boolean mp3) {
+        return isAllowedStream(url, mp3, false);
+    }
+
+    private boolean isAllowedStream(String url, boolean mp3, boolean progressiveAudio) {
         if (url == null) return false;
         try {
             android.net.Uri uri = android.net.Uri.parse(url);
@@ -1937,6 +1962,9 @@ public final class AudioPlaybackService extends Service {
                         || host.equals("kpradio128.streamr.ru") || host.equals("kpradio.hostingradio.ru");
                 return allowedRadioHost && (scheme.equals("http") || scheme.equals("https"));
             }
+            if (progressiveAudio) {
+                return scheme.equals("https") && (host.equals("googlevideo.com") || host.endsWith(".googlevideo.com"));
+            }
             if (!scheme.equals("https") || (!isHlsManifest(url) && !isDashManifest(url))) return false;
             boolean allowedHost = host.endsWith(".okcdn.ru") || host.endsWith(".vkuservideo.net") || host.endsWith(".userapi.com")
                     || host.equals("vkvideo.ru") || host.endsWith(".vkvideo.ru") || host.equals("vk.com") || host.endsWith(".vk.com")
@@ -1947,7 +1975,8 @@ public final class AudioPlaybackService extends Service {
                     || host.endsWith(".cdn-vk.com") || host.endsWith(".vk-cdn.me") || host.endsWith(".vk-cdn.net")
                     || host.endsWith(".vkcache.com") || host.endsWith(".vkcdnservice.com") || host.endsWith(".mycdn.me")
                     || host.equals("rutube.ru") || host.endsWith(".rutube.ru")
-                    || host.equals("rtbcdn.ru") || host.endsWith(".rtbcdn.ru") || host.equals("rtbcdn.net") || host.endsWith(".rtbcdn.net");
+                    || host.equals("rtbcdn.ru") || host.endsWith(".rtbcdn.ru") || host.equals("rtbcdn.net") || host.endsWith(".rtbcdn.net")
+                    || host.equals("googlevideo.com") || host.endsWith(".googlevideo.com");
             if (!allowedHost) return false;
             // Scheme and host allowlist have already been checked above.
             // VK DASH manifests are served from approved VK CDN hosts too.

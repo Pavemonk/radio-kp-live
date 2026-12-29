@@ -38,6 +38,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -76,7 +77,8 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     private static final int SOURCE_VK = 0;
     private static final int SOURCE_RUTUBE = 1;
     private static final int SOURCE_RADIO = 2;
-    private static final String[] SOURCE_NAMES = {"VK Видео", "RuTube", "Радио КП"};
+    private static final int SOURCE_YOUTUBE = 3;
+    private static final String[] SOURCE_NAMES = {"VK Видео", "RuTube", "Радио КП", "YouTube"};
     private static final String VK_LIVES_URL = "https://vkvideo.ru/@radiokp/lives";
     private static final String RUTUBE_LIVE_FEED_URL = "https://rutube.ru/feeds/stream/";
     private static final String PREFS = "radio_kp_preferences";
@@ -104,6 +106,10 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     private volatile String vkApiDiagnostic = "VK: ожидание LIVE API…";
     private Button playPauseButton;
     private Button[] sourceButtons = new Button[3];
+    private LinearLayout customSourcesGrid;
+    private final ArrayList<CustomYouTubeSource> customYouTubeSources = new ArrayList<>();
+    private CustomYouTubeSource currentCustomYouTubeSource;
+    private static final String PREF_CUSTOM_YOUTUBE_SOURCES = "custom_youtube_sources";
     private ProgressBar liveProgress;
     private WebView webView;
     private LinearLayout webViewContainer;
@@ -138,6 +144,15 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     private boolean liveSessionActive = false;
     private boolean isPlaying = false;
     private Runnable sourceTimeout;
+
+    private static final class CustomYouTubeSource {
+        final String name;
+        final String url;
+        CustomYouTubeSource(String name, String url) {
+            this.name = name == null || name.trim().isEmpty() ? "YouTube-трансляция" : name.trim();
+            this.url = url == null ? "" : url.trim();
+        }
+    }
 
     private final Runnable elapsedTicker = new Runnable() {
         @Override public void run() {
@@ -180,6 +195,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         vkQualityKbps = preferences.getInt("vk_quality_kbps", 64);
         rutubeQualityKbps = preferences.getInt("rutube_quality_kbps", 64);
         radioQualityKbps = preferences.getInt("radio_quality_kbps", 64);
+        loadCustomYouTubeSources();
         liveStartEpochMs = preferences.getLong("live_start_epoch_ms", 0L);
         sessionStartEpochMs = preferences.getLong("session_start_epoch_ms", 0L);
         liveScaleDurationMs = preferences.getLong("live_scale_duration_ms", DEFAULT_LIVE_SCALE_MS);
@@ -240,6 +256,19 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         subtitleLp.bottomMargin = dp(22);
         root.addView(subtitle, subtitleLp);
 
+        TextView customSourcesTitle = text("МОИ ТРАНСЛЯЦИИ", 14, Color.WHITE, true);
+        LinearLayout.LayoutParams customTitleLp = new LinearLayout.LayoutParams(-1, -2);
+        customTitleLp.bottomMargin = dp(5);
+        root.addView(customSourcesTitle, customTitleLp);
+        TextView customSourcesHint = text("Нажмите «+», чтобы добавить ссылку на YouTube Live", 12,
+                Color.rgb(135, 145, 160), false);
+        LinearLayout.LayoutParams customHintLp = new LinearLayout.LayoutParams(-1, -2);
+        customHintLp.bottomMargin = dp(12);
+        root.addView(customSourcesHint, customHintLp);
+        customSourcesGrid = new LinearLayout(this);
+        customSourcesGrid.setOrientation(LinearLayout.VERTICAL);
+        root.addView(customSourcesGrid, new LinearLayout.LayoutParams(-1, -2));
+        renderCustomSourcesGrid();
 
         LinearLayout statusCard = new LinearLayout(this);
         statusCard.setOrientation(LinearLayout.VERTICAL);
@@ -516,8 +545,15 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     }
 
     private void startPlayerService(String url, ArrayList<String> urls, ArrayList<String> dashUrls, String referer, String sourceName, int qualityKbps, boolean mp3, String cookie) {
+        startPlayerService(url, urls, dashUrls, referer, sourceName, qualityKbps, mp3, cookie, false, null);
+    }
+
+    private void startPlayerService(String url, ArrayList<String> urls, ArrayList<String> dashUrls,
+                                    String referer, String sourceName, int qualityKbps, boolean mp3,
+                                    String cookie, boolean progressiveAudio, String audioMimeType) {
         debugLog("PLAYER_START", "source=" + sourceName + " · stream=" + debugSafeUrl(url)
                 + " · hls=" + debugCandidateHosts(urls) + " · dashCount=" + (dashUrls == null ? 0 : dashUrls.size())
+                + " · progressiveAudio=" + progressiveAudio + " · mime=" + audioMimeType
                 + " · qualityLimit=" + qualityKbps + "kbps · referer=" + debugSafeUrl(referer));
         Intent intent = new Intent(this, AudioPlaybackService.class)
                 .setAction(AudioPlaybackService.ACTION_PLAY)
@@ -528,7 +564,9 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 .putExtra(AudioPlaybackService.EXTRA_SOURCE_NAME, sourceName)
                 .putExtra(AudioPlaybackService.EXTRA_MAX_AUDIO_BITRATE, qualityKbps)
                 .putExtra(AudioPlaybackService.EXTRA_IS_MP3, mp3)
-                .putExtra(AudioPlaybackService.EXTRA_COOKIE, cookie);
+                .putExtra(AudioPlaybackService.EXTRA_COOKIE, cookie)
+                .putExtra(AudioPlaybackService.EXTRA_PROGRESSIVE_AUDIO, progressiveAudio)
+                .putExtra(AudioPlaybackService.EXTRA_AUDIO_MIME_TYPE, audioMimeType);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent); else startService(intent);
         updateControls();
     }
@@ -567,6 +605,8 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     private void togglePlayback() {
         if (playbackService != null && playbackService.hasStream()) {
             playbackService.togglePlayback();
+        } else if (currentSource == SOURCE_YOUTUBE && currentCustomYouTubeSource != null) {
+            startCustomYouTubeSource(currentCustomYouTubeSource);
         } else {
             startSource(currentSource, false);
         }
@@ -2332,6 +2372,319 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         });
     }
 
+
+    private void loadCustomYouTubeSources() {
+        customYouTubeSources.clear();
+        String stored = preferences.getString(PREF_CUSTOM_YOUTUBE_SOURCES, "[]");
+        try {
+            JSONArray array = new JSONArray(stored);
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject item = array.optJSONObject(i);
+                if (item == null) continue;
+                String name = item.optString("name", "YouTube-трансляция");
+                String url = item.optString("url", "");
+                if (isValidYouTubeUrl(url)) customYouTubeSources.add(new CustomYouTubeSource(name, url));
+            }
+        } catch (Exception e) {
+            debugLog("YOUTUBE_PREFS", "Не удалось прочитать список сохранённых трансляций: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void persistCustomYouTubeSources() {
+        JSONArray array = new JSONArray();
+        for (CustomYouTubeSource source : customYouTubeSources) {
+            JSONObject item = new JSONObject();
+            try {
+                item.put("name", source.name);
+                item.put("url", source.url);
+                array.put(item);
+            } catch (Exception ignored) { }
+        }
+        preferences.edit().putString(PREF_CUSTOM_YOUTUBE_SOURCES, array.toString()).apply();
+    }
+
+    private static boolean isValidYouTubeUrl(String value) {
+        if (value == null || value.trim().isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(value.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (!"https".equalsIgnoreCase(scheme) || host == null) return false;
+            host = host.toLowerCase(Locale.ROOT);
+            return host.equals("youtu.be") || host.equals("youtube.com") || host.endsWith(".youtube.com")
+                    || host.equals("youtube-nocookie.com") || host.endsWith(".youtube-nocookie.com");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void renderCustomSourcesGrid() {
+        if (customSourcesGrid == null) return;
+        customSourcesGrid.removeAllViews();
+        ArrayList<LinearLayout> rows = new ArrayList<>();
+        ArrayList<View> tiles = new ArrayList<>();
+
+        tiles.add(createSourceTile("VK Видео", "VK", () -> startSource(SOURCE_VK, false), null));
+        tiles.add(createSourceTile("RuTube", "RUTUBE", () -> startSource(SOURCE_RUTUBE, false), null));
+        tiles.add(createSourceTile("Радио КП", "РАДИО", () -> startSource(SOURCE_RADIO, false), null));
+
+        for (int i = 0; i < customYouTubeSources.size(); i++) {
+            final int sourceIndex = i;
+            CustomYouTubeSource source = customYouTubeSources.get(i);
+            tiles.add(createSourceTile(source.name, "YOUTUBE",
+                    () -> startCustomYouTubeSource(source),
+                    () -> showYouTubeSourceActions(sourceIndex)));
+        }
+
+        tiles.add(createAddYouTubeTile());
+
+        for (int i = 0; i < tiles.size(); i += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+            rowLp.bottomMargin = dp(9);
+            customSourcesGrid.addView(row, rowLp);
+
+            View first = tiles.get(i);
+            LinearLayout.LayoutParams firstLp = new LinearLayout.LayoutParams(0, dp(104), 1f);
+            row.addView(first, firstLp);
+
+            if (i + 1 < tiles.size()) {
+                View second = tiles.get(i + 1);
+                LinearLayout.LayoutParams secondLp = new LinearLayout.LayoutParams(0, dp(104), 1f);
+                secondLp.leftMargin = dp(9);
+                row.addView(second, secondLp);
+            } else {
+                View spacer = new View(this);
+                LinearLayout.LayoutParams spacerLp = new LinearLayout.LayoutParams(0, dp(104), 1f);
+                spacerLp.leftMargin = dp(9);
+                row.addView(spacer, spacerLp);
+            }
+        }
+    }
+
+    private View createSourceTile(String title, String platform, Runnable click, Runnable longClick) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER_VERTICAL);
+        tile.setPadding(dp(13), dp(10), dp(13), dp(10));
+        tile.setBackground(roundRect(Color.rgb(29, 34, 43), dp(14), Color.rgb(58, 66, 79), dp(1)));
+
+        TextView platformLabel = text(platform, 9, Color.rgb(255, 128, 83), true);
+        platformLabel.setGravity(Gravity.RIGHT);
+        tile.addView(platformLabel, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView titleView = text(title, 15, Color.WHITE, true);
+        titleView.setMaxLines(2);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-1, -2);
+        titleLp.topMargin = dp(8);
+        tile.addView(titleView, titleLp);
+
+        tile.setOnClickListener(v -> click.run());
+        if (longClick != null) {
+            tile.setOnLongClickListener(v -> {
+                longClick.run();
+                return true;
+            });
+        }
+        return tile;
+    }
+
+    private View createAddYouTubeTile() {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setPadding(dp(10), dp(8), dp(10), dp(8));
+        tile.setBackground(roundRect(Color.rgb(39, 31, 29), dp(14), Color.rgb(255, 107, 53), dp(1)));
+
+        TextView plus = text("+", 34, Color.rgb(255, 126, 78), true);
+        plus.setGravity(Gravity.CENTER);
+        tile.addView(plus, new LinearLayout.LayoutParams(-1, 0, 1f));
+        TextView label = text("Добавить YouTube", 12, Color.WHITE, true);
+        label.setGravity(Gravity.CENTER);
+        tile.addView(label, new LinearLayout.LayoutParams(-1, -2));
+        tile.setOnClickListener(v -> showAddYouTubeSourceDialog(null));
+        return tile;
+    }
+
+    private void showYouTubeSourceActions(int index) {
+        if (index < 0 || index >= customYouTubeSources.size()) return;
+        CustomYouTubeSource source = customYouTubeSources.get(index);
+        new AlertDialog.Builder(this)
+                .setTitle(source.name)
+                .setItems(new String[]{"Изменить", "Удалить"}, (dialog, which) -> {
+                    if (which == 0) showAddYouTubeSourceDialog(source);
+                    else new AlertDialog.Builder(this)
+                            .setTitle("Удалить трансляцию?")
+                            .setMessage(source.name)
+                            .setNegativeButton("Отмена", null)
+                            .setPositiveButton("Удалить", (d, w) -> {
+                                customYouTubeSources.remove(source);
+                                persistCustomYouTubeSources();
+                                renderCustomSourcesGrid();
+                                Toast.makeText(this, "Трансляция удалена", Toast.LENGTH_SHORT).show();
+                            }).show();
+                }).show();
+    }
+
+    private void showAddYouTubeSourceDialog(CustomYouTubeSource existing) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(20), dp(8), dp(20), dp(4));
+
+        TextView nameLabel = text("Название плитки", 12, Color.rgb(155, 164, 178), true);
+        panel.addView(nameLabel);
+        EditText nameInput = new EditText(this);
+        nameInput.setSingleLine(true);
+        nameInput.setTextSize(15);
+        nameInput.setHint("Например, Lofi Girl");
+        nameInput.setText(existing == null ? "YouTube-трансляция" : existing.name);
+        panel.addView(nameInput, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        TextView urlLabel = text("Прямая ссылка на эфир YouTube", 12, Color.rgb(155, 164, 178), true);
+        LinearLayout.LayoutParams urlLabelLp = new LinearLayout.LayoutParams(-1, -2);
+        urlLabelLp.topMargin = dp(12);
+        panel.addView(urlLabel, urlLabelLp);
+        EditText urlInput = new EditText(this);
+        urlInput.setSingleLine(true);
+        urlInput.setTextSize(14);
+        urlInput.setHint("https://www.youtube.com/watch?v=...");
+        urlInput.setText(existing == null ? "" : existing.url);
+        panel.addView(urlInput, new LinearLayout.LayoutParams(-1, dp(52)));
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(existing == null ? "Добавить YouTube-трансляцию" : "Изменить трансляцию")
+                .setView(panel)
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Сохранить", null)
+                .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name = nameInput.getText() == null ? "" : nameInput.getText().toString().trim();
+            String url = urlInput.getText() == null ? "" : urlInput.getText().toString().trim();
+            if (!isValidYouTubeUrl(url)) {
+                urlInput.setError("Вставьте ссылку на youtube.com или youtu.be");
+                return;
+            }
+            if (name.isEmpty()) name = "YouTube-трансляция";
+
+            if (existing != null) {
+                int index = customYouTubeSources.indexOf(existing);
+                if (index >= 0) customYouTubeSources.set(index, new CustomYouTubeSource(name, url));
+            } else {
+                for (CustomYouTubeSource saved : customYouTubeSources) {
+                    if (saved.url.equals(url)) {
+                        Toast.makeText(this, "Эта ссылка уже добавлена", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+                customYouTubeSources.add(new CustomYouTubeSource(name, url));
+            }
+            persistCustomYouTubeSources();
+            renderCustomSourcesGrid();
+            debugLog("YOUTUBE_SOURCE_SAVED", "name=" + name + " · url=" + debugSafeUrl(url));
+            dialog.dismiss();
+        }));
+        dialog.show();
+    }
+
+    private void startCustomYouTubeSource(CustomYouTubeSource source) {
+        if (source == null || !isValidYouTubeUrl(source.url)) {
+            Toast.makeText(this, "Некорректная ссылка YouTube", Toast.LENGTH_LONG).show();
+            return;
+        }
+        cancelSourceTimeout();
+        final int requestAttempt = ++attemptId;
+        currentSource = SOURCE_YOUTUBE;
+        webSource = SOURCE_YOUTUBE;
+        currentCustomYouTubeSource = source;
+        vkLiveCardSelected = false;
+        vkSelectedVideoUrl = "";
+        vkProbeRunning = false;
+        streamStarted = false;
+        isPlaying = false;
+        liveSessionActive = false;
+        clearLiveStartTime();
+        handler.removeCallbacks(elapsedTicker);
+        if (playbackService != null && playbackService.hasStream()) playbackService.stopPlayback();
+        releaseWebView();
+        updateControls();
+        liveProgress.setIndeterminate(true);
+        liveProgress.setProgress(0);
+        elapsedView.setText("ПРОВЕРКА YOUTUBE");
+        statusView.setText("Проверяю ссылку YouTube и ищу отдельную аудиодорожку…");
+        debugLog("YOUTUBE_RESOLVE_START", "name=" + source.name + " · url=" + debugSafeUrl(source.url)
+                + " · attempt=" + requestAttempt);
+
+        sourceTimeout = () -> {
+            if (requestAttempt == attemptId && currentSource == SOURCE_YOUTUBE && !streamStarted) {
+                attemptId++;
+                sourceTimeout = null;
+                liveProgress.setIndeterminate(false);
+                statusView.setText("YouTube не ответил за отведённое время. Проверьте ссылку и сеть.");
+                elapsedView.setText("ОШИБКА YOUTUBE");
+                debugLog("YOUTUBE_TIMEOUT", "attempt=" + requestAttempt);
+            }
+        };
+        handler.postDelayed(sourceTimeout, 60000L);
+
+        Thread worker = new Thread(() -> {
+            try {
+                YouTubeAudioResolver.Result result = YouTubeAudioResolver.resolve(source.url, 0);
+                handler.post(() -> {
+                    if (requestAttempt != attemptId || currentSource != SOURCE_YOUTUBE || isFinishing()) return;
+                    cancelSourceTimeout();
+                    debugLog("YOUTUBE_RESOLVE_OK", "title=" + result.title + " · type="
+                            + (result.dash ? "DASH audio-only adaptation" : "progressive audio")
+                            + " · mime=" + result.mimeType + " · bitrate=" + result.bitrateKbps
+                            + "kbps · host=" + safeHostForLog(result.url));
+                    streamStarted = true;
+                    liveSessionActive = true;
+                    ensureSessionStartTime();
+                    startElapsedTicker();
+                    statusView.setText(result.dash
+                            ? "Найдена отдельная аудиодорожка YouTube DASH. Запускаю звук…"
+                            : "Найдена прямая аудиодорожка YouTube. Запускаю звук…");
+                    liveProgress.setIndeterminate(true);
+
+                    String displayName = "YouTube · " + source.name;
+                    if (result.dash) {
+                        ArrayList<String> dash = new ArrayList<>();
+                        dash.add(result.url);
+                        startPlayerService(result.url, new ArrayList<>(), dash, source.url,
+                                displayName, 0, false, null, false, null);
+                    } else {
+                        startPlayerService(result.url, new ArrayList<>(), new ArrayList<>(), source.url,
+                                displayName, 0, false, null, true, result.mimeType);
+                    }
+                });
+            } catch (Exception error) {
+                handler.post(() -> {
+                    if (requestAttempt != attemptId || currentSource != SOURCE_YOUTUBE || isFinishing()) return;
+                    cancelSourceTimeout();
+                    streamStarted = false;
+                    liveProgress.setIndeterminate(false);
+                    liveProgress.setProgress(0);
+                    elapsedView.setText("ОШИБКА YOUTUBE");
+                    String detail = error.getMessage() == null ? error.getClass().getSimpleName() : safeShort(error.getMessage(), 240);
+                    statusView.setText("Не удалось получить отдельное аудио YouTube: " + detail);
+                    debugLog("YOUTUBE_RESOLVE_ERROR", error.getClass().getSimpleName() + " · " + detail);
+                    updateControls();
+                });
+            }
+        }, "RadioKp-YouTube-Resolver");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private static String safeHostForLog(String value) {
+        try {
+            String host = Uri.parse(value).getHost();
+            return host == null ? "unknown" : host;
+        } catch (Exception ignored) {
+            return "unknown";
+        }
+    }
+
     private void cancelSourceTimeout() {
         if (sourceTimeout != null) handler.removeCallbacks(sourceTimeout);
         sourceTimeout = null;
@@ -2389,7 +2742,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         panel.addView(diagnosticsTitle, diagnosticsTitleLp);
 
         CheckBox vkDebugBox = new CheckBox(this);
-        vkDebugBox.setText("Включить подробный журнал диагностики (VK/RuTube)");
+        vkDebugBox.setText("Включить подробный журнал диагностики (VK/RuTube/YouTube)");
         vkDebugBox.setTextColor(Color.WHITE);
         vkDebugBox.setChecked(vkDebugEnabled);
         panel.addView(vkDebugBox);
@@ -3187,6 +3540,13 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 liveProgress.setIndeterminate(false);
                 if (liveSessionActive) updateElapsedView();
                 else liveProgress.setProgress(0);
+                if (currentSource == SOURCE_YOUTUBE) {
+                    String detail = message.substring("SOURCE_ERROR:".length()).trim();
+                    statusView.setText("Ошибка YouTube: " + detail + ". Видео не запускается.");
+                    elapsedView.setText("ОШИБКА YOUTUBE");
+                    updateControls();
+                    return;
+                }
                 if (autoFailover) {
                     String detail = message.substring("SOURCE_ERROR:".length()).trim();
                 statusView.setText("Ошибка " + SOURCE_NAMES[currentSource] + ": " + detail + " · переключаюсь на резервный источник…");
@@ -3555,6 +3915,11 @@ public final class MainActivity extends Activity implements AudioPlaybackService
 
     @Override protected void onStop() {
         RadioKpApplication.record(this, "ACTIVITY_STOP", "activity no longer visible");
+        if (currentSource == SOURCE_YOUTUBE && !streamStarted && sourceTimeout != null) {
+            cancelSourceTimeout();
+            attemptId++;
+            statusView.setText("Поиск аудио YouTube приостановлен. Нажмите плитку эфира, чтобы повторить.");
+        }
         if (webView != null && !streamStarted) {
             cancelSourceTimeout();
             releaseWebView();
