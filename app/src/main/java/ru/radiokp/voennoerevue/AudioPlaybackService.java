@@ -514,6 +514,8 @@ public final class AudioPlaybackService extends Service {
             String url = intent.getStringExtra(EXTRA_URL);
             String referer = intent.getStringExtra(EXTRA_REFERER);
             String sourceName = intent.getStringExtra(EXTRA_SOURCE_NAME);
+            if (referer != null && !referer.trim().isEmpty()) currentReferer = referer;
+            if (sourceName != null && !sourceName.trim().isEmpty()) currentSourceName = sourceName;
             int quality = intent.getIntExtra(EXTRA_MAX_AUDIO_BITRATE, maxAudioBitrateKbps);
             boolean isMp3 = intent.getBooleanExtra(EXTRA_IS_MP3, false);
             boolean progressiveAudio = intent.getBooleanExtra(EXTRA_PROGRESSIVE_AUDIO, false);
@@ -640,6 +642,13 @@ public final class AudioPlaybackService extends Service {
                     audioModeStatus = dashResolution.status + " · " + finalHlsResolution.status;
                     notifyListener(false, audioModeStatus + " — запускаю оптимизированный HLS…");
                     startHlsPlayback(finalHlsResolution.url, generation);
+                } else if (isHlsManifest(url) && isYouTubeSource()) {
+                    usingOptimizedHls = false;
+                    fallbackHlsUrl = "";
+                    audioModeStatus = dashResolution.status + " · "
+                            + (finalHlsResolution == null ? "HLS не проверялся" : finalHlsResolution.status);
+                    notifyListener(false, audioModeStatus);
+                    failCurrentSource("YouTube не предоставил отдельный HLS audio rendition; видео-поток не запускаю");
                 } else if (isHlsManifest(url)) {
                     usingOptimizedHls = false;
                     fallbackHlsUrl = "";
@@ -1649,7 +1658,8 @@ public final class AudioPlaybackService extends Service {
             connection.setRequestProperty("Referer", currentReferer);
             connection.setRequestProperty("Origin", currentReferer.startsWith("https://rutube.ru")
                     ? "https://rutube.ru"
-                    : (currentReferer.startsWith("https://radiokp.ru") ? "https://radiokp.ru" : "https://vkvideo.ru"));
+                    : (currentReferer.startsWith("https://radiokp.ru") ? "https://radiokp.ru"
+                    : (isYouTubeSource() ? "https://www.youtube.com" : "https://vkvideo.ru")));
             connection.setRequestProperty("Accept", "application/vnd.apple.mpegurl,application/x-mpegURL,*/*");
             connection.setRequestProperty("Accept-Encoding", "identity");
             if (currentCookie != null && !currentCookie.isEmpty()) connection.setRequestProperty("Cookie", currentCookie);
@@ -1776,6 +1786,11 @@ public final class AudioPlaybackService extends Service {
         // lowest-bandwidth combined A/V child playlist. Passing the master
         // playlist to ExoPlayer would allow adaptive selection of much higher
         // video qualities even though the app is audio-only.
+        if (isYouTubeSource()) {
+            return new AudioPlaylistResolution(null,
+                    "YouTube HLS не объявил отдельный AUDIO rendition; совмещённый A/V fallback запрещён");
+        }
+
         AudioPlaylistResolution lowBandwidth = findLowestBandwidthVariant(baseUrl, lines);
         if (lowBandwidth != null && lowBandwidth.url != null) return lowBandwidth;
 
@@ -1928,6 +1943,13 @@ public final class AudioPlaybackService extends Service {
         }
     }
 
+    private boolean isYouTubeSource() {
+        return (currentSourceName != null
+                && currentSourceName.toLowerCase(Locale.ROOT).startsWith("youtube"))
+                || (currentReferer != null
+                && currentReferer.toLowerCase(Locale.ROOT).contains("youtube.com"));
+    }
+
     private static boolean isHlsManifest(String url) {
         return url != null && url.toLowerCase(Locale.ROOT).contains(".m3u8");
     }
@@ -1965,7 +1987,8 @@ public final class AudioPlaybackService extends Service {
                 return allowedRadioHost && (scheme.equals("http") || scheme.equals("https"));
             }
             if (progressiveAudio) {
-                return scheme.equals("https") && (host.equals("googlevideo.com") || host.endsWith(".googlevideo.com"));
+                return isYouTubeSource() && scheme.equals("https")
+                        && (host.equals("googlevideo.com") || host.endsWith(".googlevideo.com"));
             }
             if (!scheme.equals("https") || (!isHlsManifest(url) && !isDashManifest(url))) return false;
             boolean allowedHost = host.endsWith(".okcdn.ru") || host.endsWith(".vkuservideo.net") || host.endsWith(".userapi.com")
@@ -1978,7 +2001,7 @@ public final class AudioPlaybackService extends Service {
                     || host.endsWith(".vkcache.com") || host.endsWith(".vkcdnservice.com") || host.endsWith(".mycdn.me")
                     || host.equals("rutube.ru") || host.endsWith(".rutube.ru")
                     || host.equals("rtbcdn.ru") || host.endsWith(".rtbcdn.ru") || host.equals("rtbcdn.net") || host.endsWith(".rtbcdn.net")
-                    || host.equals("googlevideo.com") || host.endsWith(".googlevideo.com");
+                    || (isYouTubeSource() && (host.equals("googlevideo.com") || host.endsWith(".googlevideo.com")));
             if (!allowedHost) return false;
             // Scheme and host allowlist have already been checked above.
             // VK DASH manifests are served from approved VK CDN hosts too.

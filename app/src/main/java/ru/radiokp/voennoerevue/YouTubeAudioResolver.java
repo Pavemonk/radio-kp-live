@@ -41,14 +41,19 @@ public final class YouTubeAudioResolver {
         public final String url;
         public final String mimeType;
         public final boolean dash;
+        public final boolean hls;
         public final int bitrateKbps;
+        public final String diagnostics;
 
-        Result(String title, String url, String mimeType, boolean dash, int bitrateKbps) {
+        Result(String title, String url, String mimeType, boolean dash, boolean hls,
+               int bitrateKbps, String diagnostics) {
             this.title = title == null || title.trim().isEmpty() ? "YouTube Live" : title.trim();
             this.url = url;
             this.mimeType = mimeType;
             this.dash = dash;
+            this.hls = hls;
             this.bitrateKbps = bitrateKbps;
+            this.diagnostics = diagnostics == null ? "" : diagnostics;
         }
     }
 
@@ -67,13 +72,16 @@ public final class YouTubeAudioResolver {
         }
 
         List<AudioStream> audioStreams = extractor.getAudioStreams();
-        if (audioStreams == null || audioStreams.isEmpty()) {
-            throw new IOException("YouTube не предоставил отдельную аудиодорожку");
-        }
+        if (audioStreams == null) audioStreams = Collections.emptyList();
 
         List<AudioChoice> direct = new ArrayList<>();
+        int dashAudioFormats = 0;
+        int urlAudioFormats = 0;
         for (AudioStream stream : audioStreams) {
-            if (stream == null || !stream.isUrl()) continue;
+            if (stream == null) continue;
+            if (stream.getDeliveryMethod() == DeliveryMethod.DASH) dashAudioFormats++;
+            if (!stream.isUrl()) continue;
+            urlAudioFormats++;
             String mime = stream.getFormat() == null ? "" : stream.getFormat().getMimeType();
             if (mime == null || !mime.toLowerCase(Locale.ROOT).startsWith("audio/")) continue;
             if (stream.getDeliveryMethod() != DeliveryMethod.PROGRESSIVE_HTTP) continue;
@@ -83,15 +91,32 @@ public final class YouTubeAudioResolver {
             direct.add(new AudioChoice(mediaUrl, mime, bits));
         }
 
+        String title;
+        try { title = extractor.getName(); } catch (Exception ignored) { title = "YouTube Live"; }
+        String audioSummary = "audioFormats=" + audioStreams.size()
+                + " · dashAudioFormats=" + dashAudioFormats
+                + " · urlFormats=" + urlAudioFormats;
+
         if (!direct.isEmpty()) {
             AudioChoice selected = chooseAudio(direct, maxBitrateKbps);
-            return new Result("YouTube Live", selected.url, selected.mimeType, false,
-                    selected.bitrate > 0 ? selected.bitrate / 1000 : -1);
+            return new Result(title, selected.url, selected.mimeType, false, false,
+                    selected.bitrate > 0 ? selected.bitrate / 1000 : -1, audioSummary);
         }
 
-        // DASH is accepted only if NewPipe has already identified audio-only formats.
-        // AudioPlaybackService independently verifies an audio AdaptationSet in the MPD
-        // before passing it to Media3 (which has video tracks disabled).
+        // NewPipe marks adaptive audio formats from YouTube LIVE as DASH.
+        // The current extractor also provides a dedicated HLS manifest for live
+        // broadcasts; it has distinct audio and video renditions. We pass that
+        // master manifest to the service, which resolves only its AUDIO rendition.
+        String hls = "";
+        try { hls = extractor.getHlsUrl(); }
+        catch (Exception error) {
+            audioSummary += " · hlsError=" + error.getClass().getSimpleName();
+        }
+        if (isGoogleVideoUrl(hls) && isHlsUrl(hls)) {
+            return new Result(title, hls, "application/vnd.apple.mpegurl", false, true,
+                    -1, audioSummary + " · HLS=" + safeHost(hls));
+        }
+
         String mpd = extractor.getDashMpdUrl();
         if (mpd == null || mpd.trim().isEmpty()) {
             for (AudioStream stream : audioStreams) {
@@ -105,14 +130,13 @@ public final class YouTubeAudioResolver {
             }
         }
         if (isGoogleVideoUrl(mpd) && isDashUrl(mpd)) {
-            String title;
-            try { title = extractor.getName(); } catch (Exception ignored) { title = "YouTube Live"; }
-            return new Result(title, mpd, "application/dash+xml", true, -1);
+            return new Result(title, mpd, "application/dash+xml", true, false, -1,
+                    audioSummary + " · DASH=" + safeHost(mpd));
         }
 
-        // No combined A/V fallback. If only a video-bearing HLS master was supplied,
-        // refuse it rather than accidentally loading video segments.
-        throw new IOException("Отдельное аудио найдено, но YouTube не предоставил поддерживаемый audio-only URL или DASH/MPD");
+        throw new IOException("YouTube Live: нет поддерживаемой отдельной аудиодорожки. "
+                + audioSummary + " · HLS=" + safeHost(hls)
+                + " · DASH=" + safeHost(mpd));
     }
 
     private static AudioChoice chooseAudio(List<AudioChoice> streams, int maxBitrateKbps) {
@@ -171,6 +195,20 @@ public final class YouTubeAudioResolver {
         if (value == null) return false;
         String lower = value.toLowerCase(Locale.ROOT);
         return lower.contains(".mpd") || lower.contains("/dash/") || lower.contains("manifest/dash");
+    }
+
+    private static boolean isHlsUrl(String value) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(".m3u8");
+    }
+
+    private static String safeHost(String value) {
+        if (value == null || value.trim().isEmpty()) return "absent";
+        try {
+            String host = new URL(value).getHost();
+            return host == null ? "unknown" : host;
+        } catch (Exception ignored) {
+            return "invalid";
+        }
     }
 
     private static void initialize() {

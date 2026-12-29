@@ -109,6 +109,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     private LinearLayout customSourcesGrid;
     private final ArrayList<CustomYouTubeSource> customYouTubeSources = new ArrayList<>();
     private CustomYouTubeSource currentCustomYouTubeSource;
+    private volatile boolean sourceTileActive = false;
     private static final String PREF_CUSTOM_YOUTUBE_SOURCES = "custom_youtube_sources";
     private ProgressBar liveProgress;
     private WebView webView;
@@ -469,6 +470,8 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         }
         attemptedSourcesMask |= bit;
         currentSource = source;
+        currentCustomYouTubeSource = null;
+        sourceTileActive = true;
         vkLiveCardSelected = false;
         vkSelectedVideoUrl = "";
         vkProbeRunning = false;
@@ -480,6 +483,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         if (playbackService != null && playbackService.hasStream()) playbackService.stopPlayback();
         releaseWebView();
         updateControls();
+        renderCustomSourcesGrid();
 
         if (source == SOURCE_RADIO) {
             startRadioStream();
@@ -575,9 +579,11 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         debugLog("FAILOVER", "reason=" + reason + " · from=" + SOURCE_NAMES[currentSource] + " · triedMask=" + attemptedSourcesMask);
         cancelSourceTimeout();
         if (!autoFailover) {
+            sourceTileActive = false;
             statusView.setText("Источник недоступен. Можно выбрать другой вручную.");
             liveProgress.setIndeterminate(false);
             liveProgress.setProgress(0);
+            renderCustomSourcesGrid();
             return;
         }
         for (int i = currentSource + 1; i <= SOURCE_RADIO; i++) {
@@ -588,6 +594,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
             }
         }
         isPlaying = false;
+        sourceTileActive = false;
         liveSessionActive = false;
         clearLiveStartTime();
         liveProgress.setIndeterminate(false);
@@ -595,6 +602,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         elapsedView.setText("НЕТ ДОСТУПНОГО ЭФИРА");
         statusView.setText("Все три источника недоступны. Можно попробовать ещё раз или выбрать источник вручную.");
         updateControls();
+        renderCustomSourcesGrid();
     }
 
     private void switchRelativeSource(int direction) {
@@ -618,6 +626,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         attemptId++;
         streamStarted = false;
         isPlaying = false;
+        sourceTileActive = false;
         liveSessionActive = false;
         clearLiveStartTime();
         handler.removeCallbacks(elapsedTicker);
@@ -628,6 +637,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         elapsedView.setText("ОСТАНОВЛЕНО");
         statusView.setText("Воспроизведение остановлено. Нажмите «Старт», чтобы подключиться снова.");
         updateControls();
+        renderCustomSourcesGrid();
     }
 
     private void createWebViewIfNeeded() {
@@ -2424,14 +2434,23 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         ArrayList<LinearLayout> rows = new ArrayList<>();
         ArrayList<View> tiles = new ArrayList<>();
 
-        tiles.add(createSourceTile("VK Видео", "VK", () -> startSource(SOURCE_VK, false), null));
-        tiles.add(createSourceTile("RuTube", "RUTUBE", () -> startSource(SOURCE_RUTUBE, false), null));
-        tiles.add(createSourceTile("Радио КП", "РАДИО", () -> startSource(SOURCE_RADIO, false), null));
+        tiles.add(createSourceTile("VK Видео", "VK",
+                sourceTileActive && currentSource == SOURCE_VK,
+                () -> startSource(SOURCE_VK, false), null));
+        tiles.add(createSourceTile("RuTube", "RUTUBE",
+                sourceTileActive && currentSource == SOURCE_RUTUBE,
+                () -> startSource(SOURCE_RUTUBE, false), null));
+        tiles.add(createSourceTile("Радио КП", "РАДИО",
+                sourceTileActive && currentSource == SOURCE_RADIO,
+                () -> startSource(SOURCE_RADIO, false), null));
 
         for (int i = 0; i < customYouTubeSources.size(); i++) {
             final int sourceIndex = i;
             CustomYouTubeSource source = customYouTubeSources.get(i);
-            tiles.add(createSourceTile(source.name, "YOUTUBE",
+            boolean selected = sourceTileActive && currentSource == SOURCE_YOUTUBE
+                    && currentCustomYouTubeSource != null
+                    && currentCustomYouTubeSource.url.equals(source.url);
+            tiles.add(createSourceTile(source.name, "YOUTUBE", selected,
                     () -> startCustomYouTubeSource(source),
                     () -> showYouTubeSourceActions(sourceIndex)));
         }
@@ -2463,14 +2482,19 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         }
     }
 
-    private View createSourceTile(String title, String platform, Runnable click, Runnable longClick) {
+    private View createSourceTile(String title, String platform, boolean selected,
+                                  Runnable click, Runnable longClick) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER_VERTICAL);
         tile.setPadding(dp(13), dp(10), dp(13), dp(10));
-        tile.setBackground(roundRect(Color.rgb(29, 34, 43), dp(14), Color.rgb(58, 66, 79), dp(1)));
+        int background = selected ? Color.rgb(63, 39, 31) : Color.rgb(29, 34, 43);
+        int outline = selected ? Color.rgb(255, 107, 53) : Color.rgb(58, 66, 79);
+        tile.setBackground(roundRect(background, dp(14), outline, dp(selected ? 2 : 1)));
+        tile.setElevation(selected ? dp(3) : dp(0));
 
-        TextView platformLabel = text(platform, 9, Color.rgb(255, 128, 83), true);
+        TextView platformLabel = text(selected ? "● " + platform + " · СЕЙЧАС" : platform,
+                9, selected ? Color.rgb(255, 145, 105) : Color.rgb(255, 128, 83), true);
         platformLabel.setGravity(Gravity.RIGHT);
         tile.addView(platformLabel, new LinearLayout.LayoutParams(-1, -2));
 
@@ -2607,9 +2631,11 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         liveSessionActive = false;
         clearLiveStartTime();
         handler.removeCallbacks(elapsedTicker);
+        sourceTileActive = true;
         if (playbackService != null && playbackService.hasStream()) playbackService.stopPlayback();
         releaseWebView();
         updateControls();
+        renderCustomSourcesGrid();
         liveProgress.setIndeterminate(true);
         liveProgress.setProgress(0);
         elapsedView.setText("ПРОВЕРКА YOUTUBE");
@@ -2624,6 +2650,8 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 liveProgress.setIndeterminate(false);
                 statusView.setText("YouTube не ответил за отведённое время. Проверьте ссылку и сеть.");
                 elapsedView.setText("ОШИБКА YOUTUBE");
+                sourceTileActive = false;
+                renderCustomSourcesGrid();
                 debugLog("YOUTUBE_TIMEOUT", "attempt=" + requestAttempt);
             }
         };
@@ -2636,9 +2664,11 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                     if (requestAttempt != attemptId || currentSource != SOURCE_YOUTUBE || isFinishing()) return;
                     cancelSourceTimeout();
                     debugLog("YOUTUBE_RESOLVE_OK", "title=" + result.title + " · type="
-                            + (result.dash ? "DASH audio-only adaptation" : "progressive audio")
+                            + (result.dash ? "DASH audio-only adaptation"
+                            : (result.hls ? "HLS master → separate AUDIO rendition" : "progressive audio"))
                             + " · mime=" + result.mimeType + " · bitrate=" + result.bitrateKbps
-                            + "kbps · host=" + safeHostForLog(result.url));
+                            + "kbps · host=" + safeHostForLog(result.url)
+                            + " · " + result.diagnostics);
                     streamStarted = true;
                     liveSessionActive = true;
                     ensureSessionStartTime();
@@ -2654,9 +2684,17 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                         dash.add(result.url);
                         startPlayerService(result.url, new ArrayList<>(), dash, source.url,
                                 displayName, 0, false, null, false, null);
+                        statusView.setText("Найден DASH с отдельным аудио. Запускаю звук…");
+                    } else if (result.hls) {
+                        ArrayList<String> hls = new ArrayList<>();
+                        hls.add(result.url);
+                        startPlayerService(result.url, hls, new ArrayList<>(), source.url,
+                                displayName, 0, false, null);
+                        statusView.setText("YouTube HLS найден. Выбираю отдельную аудиодорожку…");
                     } else {
                         startPlayerService(result.url, new ArrayList<>(), new ArrayList<>(), source.url,
                                 displayName, 0, false, null, true, result.mimeType);
+                        statusView.setText("Найдена прямая аудиодорожка YouTube. Запускаю звук…");
                     }
                 });
             } catch (Exception error) {
@@ -2670,7 +2708,9 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                     String detail = error.getMessage() == null ? error.getClass().getSimpleName() : safeShort(error.getMessage(), 240);
                     statusView.setText("Не удалось получить отдельное аудио YouTube: " + detail);
                     debugLog("YOUTUBE_RESOLVE_ERROR", error.getClass().getSimpleName() + " · " + detail);
+                    sourceTileActive = false;
                     updateControls();
+                    renderCustomSourcesGrid();
                 });
             }
         }, "RadioKp-YouTube-Resolver");
@@ -3546,7 +3586,9 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                     String detail = message.substring("SOURCE_ERROR:".length()).trim();
                     statusView.setText("Ошибка YouTube: " + detail + ". Видео не запускается.");
                     elapsedView.setText("ОШИБКА YOUTUBE");
+                    sourceTileActive = false;
                     updateControls();
+                    renderCustomSourcesGrid();
                     return;
                 }
                 if (autoFailover) {
@@ -3556,6 +3598,8 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 } else {
                     statusView.setText("Не удалось воспроизвести " + SOURCE_NAMES[currentSource] + ". Выберите другой источник.");
                     elapsedView.setText("ОШИБКА ПОДКЛЮЧЕНИЯ");
+                    sourceTileActive = false;
+                    renderCustomSourcesGrid();
                 }
                 updateControls();
                 return;
