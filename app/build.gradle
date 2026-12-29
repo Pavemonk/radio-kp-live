@@ -11,8 +11,8 @@ android {
         applicationId 'ru.radiokp.voennoerevue.v080'
         minSdk 23
         targetSdk 35
-        versionCode 59
-        versionName '0.8.0-alpha.2-custom-sources'
+        versionCode 60
+        versionName '0.8.0-alpha.3-custom-sources'
     }
 }
 

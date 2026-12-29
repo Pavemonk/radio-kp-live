@@ -26,15 +26,15 @@ jobs:
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Download Gradle
         run: |
-          curl -fsSL https://services.gradle.org/distributions/gradle-8.10.2-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.11.1-bin.zip -o "$RUNNER_TEMP/gradle.zip"
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
       - name: Build APK
         run: |
-          "$RUNNER_TEMP/gradle-8.10.2/bin/gradle" --no-daemon assembleDebug
+          "$RUNNER_TEMP/gradle-8.11.1/bin/gradle" --no-daemon assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: radio-kp-custom-sources-0.8.0-alpha.2
+          name: radio-kp-custom-sources-0.8.0-alpha.3
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
