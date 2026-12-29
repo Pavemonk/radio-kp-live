@@ -2556,7 +2556,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 .setTitle(existing == null ? "Добавить YouTube-трансляцию" : "Изменить трансляцию")
                 .setView(panel)
                 .setNegativeButton("Отмена", null)
-                .setPositiveButton("Сохранить", null)
+                .setPositiveButton(existing == null ? "Сохранить и слушать" : "Сохранить", null)
                 .create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String name = nameInput.getText() == null ? "" : nameInput.getText().toString().trim();
@@ -2567,9 +2567,10 @@ public final class MainActivity extends Activity implements AudioPlaybackService
             }
             if (name.isEmpty()) name = "YouTube-трансляция";
 
+            CustomYouTubeSource savedSource = new CustomYouTubeSource(name, url);
             if (existing != null) {
                 int index = customYouTubeSources.indexOf(existing);
-                if (index >= 0) customYouTubeSources.set(index, new CustomYouTubeSource(name, url));
+                if (index >= 0) customYouTubeSources.set(index, savedSource);
             } else {
                 for (CustomYouTubeSource saved : customYouTubeSources) {
                     if (saved.url.equals(url)) {
@@ -2577,12 +2578,13 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                         return;
                     }
                 }
-                customYouTubeSources.add(new CustomYouTubeSource(name, url));
+                customYouTubeSources.add(savedSource);
             }
             persistCustomYouTubeSources();
             renderCustomSourcesGrid();
             debugLog("YOUTUBE_SOURCE_SAVED", "name=" + name + " · url=" + debugSafeUrl(url));
             dialog.dismiss();
+            if (existing == null) startCustomYouTubeSource(savedSource);
         }));
         dialog.show();
     }
