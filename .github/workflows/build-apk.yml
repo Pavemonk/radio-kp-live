@@ -23,14 +23,14 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
       - name: Install Android SDK components
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: sdkmanager "platforms;android-35" "build-tools;36.0.0"
       - name: Download Gradle
         run: |
-          curl -fsSL https://services.gradle.org/distributions/gradle-8.11.1-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          curl -fsSL https://services.gradle.org/distributions/gradle-9.6.0-bin.zip -o "$RUNNER_TEMP/gradle.zip"
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
       - name: Build APK
         run: |
-          "$RUNNER_TEMP/gradle-8.11.1/bin/gradle" --no-daemon assembleDebug
+          "$RUNNER_TEMP/gradle-9.6.0/bin/gradle" --no-daemon assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
