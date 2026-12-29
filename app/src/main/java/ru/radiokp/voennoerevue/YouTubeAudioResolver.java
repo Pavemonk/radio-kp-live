@@ -103,21 +103,15 @@ public final class YouTubeAudioResolver {
                     selected.bitrate > 0 ? selected.bitrate / 1000 : -1, audioSummary);
         }
 
-        // NewPipe marks adaptive audio formats from YouTube LIVE as DASH.
-        // The current extractor also provides a dedicated HLS manifest for live
-        // broadcasts; it has distinct audio and video renditions. We pass that
-        // master manifest to the service, which resolves only its AUDIO rendition.
-        String hls = "";
-        try { hls = extractor.getHlsUrl(); }
+        // Prefer DASH when it is available: the MPD contains separate audio
+        // representations and Media3 can apply the user's maximum audio bitrate.
+        // AudioPlaybackService verifies the MPD's audio AdaptationSet and keeps
+        // the video renderer disabled before playback.
+        String mpd = "";
+        try { mpd = extractor.getDashMpdUrl(); }
         catch (Exception error) {
-            audioSummary += " · hlsError=" + error.getClass().getSimpleName();
+            audioSummary += " · dashError=" + error.getClass().getSimpleName();
         }
-        if (isGoogleVideoUrl(hls) && isHlsUrl(hls)) {
-            return new Result(title, hls, "application/vnd.apple.mpegurl", false, true,
-                    -1, audioSummary + " · HLS=" + safeHost(hls));
-        }
-
-        String mpd = extractor.getDashMpdUrl();
         if (mpd == null || mpd.trim().isEmpty()) {
             for (AudioStream stream : audioStreams) {
                 if (stream != null && stream.getDeliveryMethod() == DeliveryMethod.DASH) {
@@ -132,6 +126,19 @@ public final class YouTubeAudioResolver {
         if (isGoogleVideoUrl(mpd) && isDashUrl(mpd)) {
             return new Result(title, mpd, "application/dash+xml", true, false, -1,
                     audioSummary + " · DASH=" + safeHost(mpd));
+        }
+
+        // If DASH is unavailable, fall back to the dedicated YouTube HLS
+        // master. The playback service resolves only an explicitly separate
+        // AUDIO rendition; combined audio/video fallback remains forbidden.
+        String hls = "";
+        try { hls = extractor.getHlsUrl(); }
+        catch (Exception error) {
+            audioSummary += " · hlsError=" + error.getClass().getSimpleName();
+        }
+        if (isGoogleVideoUrl(hls) && isHlsUrl(hls)) {
+            return new Result(title, hls, "application/vnd.apple.mpegurl", false, true,
+                    -1, audioSummary + " · HLS=" + safeHost(hls));
         }
 
         throw new IOException("YouTube Live: нет поддерживаемой отдельной аудиодорожки. "
