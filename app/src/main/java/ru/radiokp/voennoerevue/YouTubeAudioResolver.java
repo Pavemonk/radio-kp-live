@@ -123,7 +123,7 @@ public final class YouTubeAudioResolver {
                 }
             }
         }
-        if (isGoogleVideoUrl(mpd) && isDashUrl(mpd)) {
+        if (dashAudioFormats > 0 && isGoogleVideoUrl(mpd) && isDashUrl(mpd)) {
             return new Result(title, mpd, "application/dash+xml", true, false, -1,
                     audioSummary + " · DASH=" + safeHost(mpd));
         }
