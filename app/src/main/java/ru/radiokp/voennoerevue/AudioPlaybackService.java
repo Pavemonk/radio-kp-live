@@ -179,6 +179,7 @@ public final class AudioPlaybackService extends Service {
     private boolean currentIsProgressiveAudio = false;
     private String currentAudioMimeType = "audio/mp4";
     private int maxAudioBitrateKbps = 64;
+    private int estimatedAudioBitrateKbps = -1;
     private static final int MAX_RADIO_RECONNECT_ATTEMPTS = 2;
     private int radioReconnectAttempts = 0;
     private int streamGeneration = 0;
@@ -319,6 +320,22 @@ public final class AudioPlaybackService extends Service {
                     lastAudioMediaStartMs = data.mediaStartTimeMs;
                     lastAudioMediaEndMs = data.mediaEndTimeMs;
                     segmentGapLogged = false;
+
+                    long segmentDurationMs = data.mediaStartTimeMs != C.TIME_UNSET
+                            && data.mediaEndTimeMs != C.TIME_UNSET
+                            ? data.mediaEndTimeMs - data.mediaStartTimeMs : 0L;
+                    long segmentBytes = info == null ? 0L : info.bytesLoaded;
+                    if (segmentDurationMs > 0L && segmentBytes > 0L) {
+                        int sampleKbps = (int) Math.round((segmentBytes * 8d) / segmentDurationMs);
+                        if (sampleKbps > 0 && sampleKbps <= 2048) {
+                            estimatedAudioBitrateKbps = estimatedAudioBitrateKbps < 0
+                                    ? sampleKbps : (estimatedAudioBitrateKbps * 2 + sampleKbps) / 3;
+                            if (isYouTubeSource()) {
+                                boolean playing = player != null && player.isPlaying();
+                                notifyListener(playing, playbackStatusMessage(playing));
+                            }
+                        }
+                    }
                 }
                 logLoadEvent("LOAD_OK", info, data, null);
             }
@@ -558,6 +575,7 @@ public final class AudioPlaybackService extends Service {
             currentIsProgressiveAudio = progressiveAudio;
             currentAudioMimeType = audioMimeType;
             maxAudioBitrateKbps = quality;
+            estimatedAudioBitrateKbps = -1;
             if (referer != null && !referer.trim().isEmpty()) currentReferer = referer;
             if (sourceName != null && !sourceName.trim().isEmpty()) currentSourceName = sourceName;
             applyTrackSelectionParameters();
@@ -1869,10 +1887,18 @@ public final class AudioPlaybackService extends Service {
     private String playbackStatusMessage(boolean playing) {
         String state = playing ? "Идёт эфир" : "Пауза";
         if (currentIsMp3) return state + " · " + currentSourceName + " · Радиопоток MP3 без видео";
-        if (audioModeStatus == null || audioModeStatus.isEmpty()) {
-            return state + " · " + currentSourceName + " · режим аудио не определён";
+        String message = state + " · " + currentSourceName + " · "
+                + (audioModeStatus == null || audioModeStatus.isEmpty()
+                ? "режим аудио не определён" : audioModeStatus);
+        if (isYouTubeSource()) {
+            message += maxAudioBitrateKbps <= 0
+                    ? " · качество: авто"
+                    : " · лимит аудио: " + maxAudioBitrateKbps + " кбит/с";
+            message += estimatedAudioBitrateKbps > 0
+                    ? " · поток ≈" + estimatedAudioBitrateKbps + " кбит/с (оценка)"
+                    : " · оцениваю битрейт по сегментам…";
         }
-        return state + " · " + currentSourceName + " · " + audioModeStatus;
+        return message;
     }
 
     private String resolveSafePlaylistUri(String baseUrl, String playlistUri) {
