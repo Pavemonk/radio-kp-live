@@ -8,7 +8,7 @@ android {
 
     defaultConfig {
         // Separate package so 0.8.0 test builds install alongside stable and VK DEBUG.
-        applicationId 'ru.radiokp.voennoerevue.v080'
+        applicationId 'ru.radiokp.voennoerevue.v080a4'
         minSdk 23
         targetSdk 35
         versionCode 61
