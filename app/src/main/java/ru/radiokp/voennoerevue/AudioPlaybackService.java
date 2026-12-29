@@ -954,7 +954,9 @@ public final class AudioPlaybackService extends Service {
         headers.put("Referer", currentReferer);
         headers.put("Origin", currentReferer.startsWith("https://rutube.ru")
                 ? "https://rutube.ru"
-                : (currentReferer.startsWith("https://radiokp.ru") ? "https://radiokp.ru" : "https://vkvideo.ru"));
+                : (currentReferer.startsWith("https://radiokp.ru") ? "https://radiokp.ru"
+                : (currentReferer.toLowerCase(Locale.ROOT).contains("youtube.com")
+                        ? "https://www.youtube.com" : "https://vkvideo.ru")));
         headers.put("Accept", "*/*");
         if (currentCookie != null && !currentCookie.isEmpty()) headers.put("Cookie", currentCookie);
         return headers;

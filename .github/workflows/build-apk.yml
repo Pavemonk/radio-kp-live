@@ -34,7 +34,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: radio-kp-custom-sources-0.8.0-alpha.1
+          name: radio-kp-custom-sources-0.8.0-alpha.2
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
