@@ -2768,8 +2768,10 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 handler.post(() -> {
                     if (requestAttempt != attemptId || currentSource != SOURCE_YOUTUBE || isFinishing()) return;
                     cancelSourceTimeout();
+                    String fallbackChannelName = source.channelName == null || source.channelName.trim().isEmpty()
+                            ? source.name : source.channelName;
                     source.channelName = result.channelName == null || result.channelName.trim().isEmpty()
-                            ? source.name : result.channelName.trim();
+                            ? fallbackChannelName : result.channelName.trim();
                     source.streamTitle = result.title == null ? "" : result.title.trim();
                     for (int i = 0; i < customYouTubeSources.size(); i++) {
                         if (customYouTubeSources.get(i).url.equals(source.url)) {
