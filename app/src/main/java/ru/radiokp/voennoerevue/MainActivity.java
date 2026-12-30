@@ -2794,7 +2794,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                             : "Найдена прямая аудиодорожка YouTube. Запускаю звук…");
                     liveProgress.setIndeterminate(true);
 
-                    String displayName = "YouTube · " + source.name;
+                    String displayName = "YouTube · " + (source.channelName == null || source.channelName.isEmpty() ? source.name : source.channelName);
                     if (result.dash) {
                         ArrayList<String> dash = new ArrayList<>();
                         dash.add(result.url);
