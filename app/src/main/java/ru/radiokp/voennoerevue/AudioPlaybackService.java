@@ -1796,7 +1796,7 @@ public final class AudioPlaybackService extends Service {
             selectedAudioUri = lowest.get("URI");
             selectedAudioDescription = lowest.get("NAME");
             selectedAudioBitrate = lowestDeclaredAudio;
-            audioQualityDescription = "No HLS audio rendition is under the requested limit; selected lowest available "
+            audioQualityDescription = "Ни одна HLS-аудиодорожка не ниже лимита; выбрана самая низкая доступная "
                     + (selectedAudioBitrate / 1000) + "kbps rendition "
                     + (selectedAudioDescription == null ? "" : selectedAudioDescription);
         } else if (fallbackAudioIndex >= 0) {
