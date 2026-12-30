@@ -38,6 +38,7 @@ public final class YouTubeAudioResolver {
 
     public static final class Result {
         public final String title;
+        public final String channelName;
         public final String url;
         public final String mimeType;
         public final boolean dash;
@@ -45,9 +46,10 @@ public final class YouTubeAudioResolver {
         public final int bitrateKbps;
         public final String diagnostics;
 
-        Result(String title, String url, String mimeType, boolean dash, boolean hls,
+        Result(String title, String channelName, String url, String mimeType, boolean dash, boolean hls,
                int bitrateKbps, String diagnostics) {
             this.title = title == null || title.trim().isEmpty() ? "YouTube Live" : title.trim();
+            this.channelName = channelName == null ? "" : channelName.trim();
             this.url = url;
             this.mimeType = mimeType;
             this.dash = dash;
@@ -88,19 +90,26 @@ public final class YouTubeAudioResolver {
             String mediaUrl = stream.getContent();
             if (!isGoogleVideoUrl(mediaUrl)) continue;
             int bits = stream.getAverageBitrate() > 0 ? stream.getAverageBitrate() : stream.getBitrate();
-            direct.add(new AudioChoice(mediaUrl, mime, bits));
+            direct.add(new AudioChoice(mediaUrl, mime, bits, stream.getItag(),
+                    stream.getAudioTrackName() == null ? "" : stream.getAudioTrackName()));
         }
 
         String title;
         try { title = extractor.getName(); } catch (Exception ignored) { title = "YouTube Live"; }
+        String channelName;
+        try { channelName = extractor.getUploaderName(); } catch (Exception ignored) { channelName = ""; }
         String audioSummary = "audioFormats=" + audioStreams.size()
                 + " · dashAudioFormats=" + dashAudioFormats
-                + " · urlFormats=" + urlAudioFormats;
+                + " · urlFormats=" + urlAudioFormats
+                + " · formats=[" + summarizeAudioFormats(audioStreams) + "]";
 
         if (!direct.isEmpty()) {
             AudioChoice selected = chooseAudio(direct, maxBitrateKbps);
-            return new Result(title, selected.url, selected.mimeType, false, false,
-                    selected.bitrate > 0 ? selected.bitrate / 1000 : -1, audioSummary);
+            String selection = " · выбран progressive itag=" + selected.itag
+                    + " · " + formatBitrate(selected.bitrate)
+                    + " · limit=" + (maxBitrateKbps <= 0 ? "auto" : maxBitrateKbps + "kbps");
+            return new Result(title, channelName, selected.url, selected.mimeType, false, false,
+                    selected.bitrate > 0 ? selected.bitrate / 1000 : -1, audioSummary + selection);
         }
 
         // Prefer DASH when it is available: the MPD contains separate audio
@@ -124,8 +133,10 @@ public final class YouTubeAudioResolver {
             }
         }
         if (dashAudioFormats > 0 && isGoogleVideoUrl(mpd) && isDashUrl(mpd)) {
-            return new Result(title, mpd, "application/dash+xml", true, false, -1,
-                    audioSummary + " · DASH=" + safeHost(mpd));
+            String qualityInfo = " · DASH audio representations=" + dashAudioFormats
+                    + " · limit=" + (maxBitrateKbps <= 0 ? "auto" : maxBitrateKbps + "kbps");
+            return new Result(title, channelName, mpd, "application/dash+xml", true, false, -1,
+                    audioSummary + qualityInfo + " · DASH=" + safeHost(mpd));
         }
 
         // If DASH is unavailable, fall back to the dedicated YouTube HLS
@@ -137,13 +148,45 @@ public final class YouTubeAudioResolver {
             audioSummary += " · hlsError=" + error.getClass().getSimpleName();
         }
         if (isGoogleVideoUrl(hls) && isHlsUrl(hls)) {
-            return new Result(title, hls, "application/vnd.apple.mpegurl", false, true,
-                    -1, audioSummary + " · HLS=" + safeHost(hls));
+            return new Result(title, channelName, hls, "application/vnd.apple.mpegurl", false, true,
+                    -1, audioSummary + " · HLS quality must be resolved from its audio renditions · HLS=" + safeHost(hls));
         }
 
         throw new IOException("YouTube Live: нет поддерживаемой отдельной аудиодорожки. "
                 + audioSummary + " · HLS=" + safeHost(hls)
                 + " · DASH=" + safeHost(mpd));
+    }
+
+    private static String formatBitrate(int bitrate) {
+        return bitrate > 0 ? (bitrate / 1000) + "kbps" : "unknown bitrate";
+    }
+
+    private static String summarizeAudioFormats(List<AudioStream> streams) {
+        StringBuilder summary = new StringBuilder();
+        int shown = 0;
+        for (AudioStream stream : streams) {
+            if (stream == null) continue;
+            if (shown >= 10) {
+                summary.append(" · +").append(streams.size() - shown).append(" more");
+                break;
+            }
+            if (shown > 0) summary.append("; ");
+            int average = stream.getAverageBitrate();
+            int bitrate = stream.getBitrate();
+            String mime = stream.getFormat() == null ? "?" : stream.getFormat().getMimeType();
+            summary.append("itag=").append(stream.getItag())
+                    .append(",avg=").append(formatBitrate(average))
+                    .append(",rate=").append(formatBitrate(bitrate))
+                    .append(",method=").append(stream.getDeliveryMethod())
+                    .append(",codec=").append(stream.getCodec())
+                    .append(",mime=").append(mime);
+            String trackName = stream.getAudioTrackName();
+            if (trackName != null && !trackName.trim().isEmpty()) {
+                summary.append(",track=").append(trackName.trim());
+            }
+            shown++;
+        }
+        return summary.length() == 0 ? "none" : summary.toString();
     }
 
     private static AudioChoice chooseAudio(List<AudioChoice> streams, int maxBitrateKbps) {
@@ -163,10 +206,14 @@ public final class YouTubeAudioResolver {
         final String url;
         final String mimeType;
         final int bitrate;
-        AudioChoice(String url, String mimeType, int bitrate) {
+        final int itag;
+        final String trackName;
+        AudioChoice(String url, String mimeType, int bitrate, int itag, String trackName) {
             this.url = url;
             this.mimeType = mimeType;
             this.bitrate = bitrate;
+            this.itag = itag;
+            this.trackName = trackName == null ? "" : trackName;
         }
     }
 
