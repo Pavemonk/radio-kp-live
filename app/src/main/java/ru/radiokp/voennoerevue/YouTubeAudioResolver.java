@@ -105,9 +105,12 @@ public final class YouTubeAudioResolver {
 
         if (!direct.isEmpty()) {
             AudioChoice selected = chooseAudio(direct, maxBitrateKbps);
+            boolean limitMet = maxBitrateKbps <= 0
+                    || (selected.bitrate > 0 && selected.bitrate <= maxBitrateKbps * 1000);
             String selection = " · выбран progressive itag=" + selected.itag
                     + " · " + formatBitrate(selected.bitrate)
-                    + " · limit=" + (maxBitrateKbps <= 0 ? "auto" : maxBitrateKbps + "kbps");
+                    + " · limit=" + (maxBitrateKbps <= 0 ? "auto" : maxBitrateKbps + "kbps")
+                    + (limitMet ? " · limit met" : " · no format below limit; lowest available selected");
             return new Result(title, channelName, selected.url, selected.mimeType, false, false,
                     selected.bitrate > 0 ? selected.bitrate / 1000 : -1, audioSummary + selection);
         }
