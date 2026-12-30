@@ -2594,7 +2594,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         titleRow.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(38)));
 
         String broadcastTitle = source.streamTitle == null || source.streamTitle.trim().isEmpty()
-                ? "Название трансляции появится после подключения" : source.streamTitle;
+                ? "Ожидает эфир" : source.streamTitle;
         TextView titleView = text(broadcastTitle, 14, Color.WHITE, true);
         titleView.setSingleLine(true);
         titleView.setHorizontallyScrolling(true);
@@ -2637,7 +2637,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         if (index < 0 || index >= customYouTubeSources.size()) return;
         CustomYouTubeSource source = customYouTubeSources.get(index);
         new AlertDialog.Builder(this)
-                .setTitle(source.name)
+                .setTitle(source.channelName == null || source.channelName.isEmpty() ? source.name : source.channelName)
                 .setItems(new String[]{"Изменить", "Удалить"}, (dialog, which) -> {
                     if (which == 0) showAddYouTubeSourceDialog(source);
                     else new AlertDialog.Builder(this)
