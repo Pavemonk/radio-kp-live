@@ -2600,8 +2600,6 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         titleView.setHorizontallyScrolling(true);
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
         titleView.setMarqueeRepeatLimit(-1);
-        titleView.setFocusable(true);
-        titleView.setFocusableInTouchMode(true);
         titleView.setSelected(true);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, -2, 1f);
         titleLp.leftMargin = dp(10);
