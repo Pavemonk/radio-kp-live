@@ -150,9 +150,18 @@ public final class MainActivity extends Activity implements AudioPlaybackService
     private static final class CustomYouTubeSource {
         final String name;
         final String url;
+        String channelName;
+        String streamTitle;
+
         CustomYouTubeSource(String name, String url) {
+            this(name, url, "", "");
+        }
+
+        CustomYouTubeSource(String name, String url, String channelName, String streamTitle) {
             this.name = name == null || name.trim().isEmpty() ? "YouTube-трансляция" : name.trim();
             this.url = url == null ? "" : url.trim();
+            this.channelName = channelName == null ? "" : channelName.trim();
+            this.streamTitle = streamTitle == null ? "" : streamTitle.trim();
         }
     }
 
@@ -2396,7 +2405,11 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 if (item == null) continue;
                 String name = item.optString("name", "YouTube-трансляция");
                 String url = item.optString("url", "");
-                if (isValidYouTubeUrl(url)) customYouTubeSources.add(new CustomYouTubeSource(name, url));
+                String channelName = item.optString("channelName", "");
+                String streamTitle = item.optString("streamTitle", "");
+                if (isValidYouTubeUrl(url)) {
+                    customYouTubeSources.add(new CustomYouTubeSource(name, url, channelName, streamTitle));
+                }
             }
         } catch (Exception e) {
             debugLog("YOUTUBE_PREFS", "Не удалось прочитать список сохранённых трансляций: " + e.getClass().getSimpleName());
@@ -2410,6 +2423,8 @@ public final class MainActivity extends Activity implements AudioPlaybackService
             try {
                 item.put("name", source.name);
                 item.put("url", source.url);
+                item.put("channelName", source.channelName == null ? "" : source.channelName);
+                item.put("streamTitle", source.streamTitle == null ? "" : source.streamTitle);
                 array.put(item);
             } catch (Exception ignored) { }
         }
@@ -2453,7 +2468,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
             boolean selected = sourceTileActive && currentSource == SOURCE_YOUTUBE
                     && currentCustomYouTubeSource != null
                     && currentCustomYouTubeSource.url.equals(source.url);
-            tiles.add(createSourceTile(source.name, "YOUTUBE", selected,
+            tiles.add(createYouTubeSourceTile(source, selected,
                     () -> startCustomYouTubeSource(source),
                     () -> showYouTubeSourceActions(sourceIndex)));
         }
@@ -2546,6 +2561,63 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         return tile;
     }
 
+    private View createYouTubeSourceTile(CustomYouTubeSource source, boolean selected,
+                                          Runnable click, Runnable longClick) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER_VERTICAL);
+        tile.setPadding(dp(13), dp(10), dp(13), dp(10));
+        int background = selected ? Color.rgb(63, 39, 31) : Color.rgb(29, 34, 43);
+        int outline = selected ? Color.rgb(255, 107, 53) : Color.rgb(58, 66, 79);
+        tile.setBackground(roundRect(background, dp(14), outline, dp(selected ? 2 : 1)));
+        tile.setElevation(selected ? dp(3) : dp(0));
+
+        String channel = source.channelName == null || source.channelName.trim().isEmpty()
+                ? source.name : source.channelName;
+        TextView channelView = text((selected ? "● " : "") + channel,
+                10, selected ? Color.rgb(255, 145, 105) : Color.rgb(170, 180, 194), true);
+        channelView.setSingleLine(true);
+        channelView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        channelView.setGravity(Gravity.RIGHT);
+        tile.addView(channelView, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams titleRowLp = new LinearLayout.LayoutParams(-1, dp(42));
+        titleRowLp.topMargin = dp(8);
+
+        TextView logo = text("▶", 16, Color.WHITE, true);
+        logo.setGravity(Gravity.CENTER);
+        logo.setBackground(roundRect(Color.rgb(235, 35, 48), dp(9), Color.rgb(235, 35, 48), 0));
+        logo.setContentDescription("YouTube");
+        titleRow.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(38)));
+
+        String broadcastTitle = source.streamTitle == null || source.streamTitle.trim().isEmpty()
+                ? "Название трансляции появится после подключения" : source.streamTitle;
+        TextView titleView = text(broadcastTitle, 14, Color.WHITE, true);
+        titleView.setSingleLine(true);
+        titleView.setHorizontallyScrolling(true);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+        titleView.setMarqueeRepeatLimit(-1);
+        titleView.setFocusable(true);
+        titleView.setFocusableInTouchMode(true);
+        titleView.setSelected(true);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        titleLp.leftMargin = dp(10);
+        titleRow.addView(titleView, titleLp);
+        tile.addView(titleRow, titleRowLp);
+
+        tile.setOnClickListener(v -> click.run());
+        if (longClick != null) {
+            tile.setOnLongClickListener(v -> {
+                longClick.run();
+                return true;
+            });
+        }
+        return tile;
+    }
+
     private View createAddYouTubeTile() {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
@@ -2588,7 +2660,7 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(20), dp(8), dp(20), dp(4));
 
-        TextView nameLabel = text("Название плитки", 12, Color.rgb(155, 164, 178), true);
+        TextView nameLabel = text("Название канала (резервное, если YouTube не отдаст его)", 12, Color.rgb(155, 164, 178), true);
         panel.addView(nameLabel);
         EditText nameInput = new EditText(this);
         nameInput.setSingleLine(true);
@@ -2623,7 +2695,9 @@ public final class MainActivity extends Activity implements AudioPlaybackService
             }
             if (name.isEmpty()) name = "YouTube-трансляция";
 
-            CustomYouTubeSource savedSource = new CustomYouTubeSource(name, url);
+            CustomYouTubeSource savedSource = new CustomYouTubeSource(name, url,
+                    existing == null ? "" : existing.channelName,
+                    existing == null ? "" : existing.streamTitle);
             if (existing != null) {
                 int index = customYouTubeSources.indexOf(existing);
                 if (index >= 0) customYouTubeSources.set(index, savedSource);
@@ -2696,7 +2770,18 @@ public final class MainActivity extends Activity implements AudioPlaybackService
                 handler.post(() -> {
                     if (requestAttempt != attemptId || currentSource != SOURCE_YOUTUBE || isFinishing()) return;
                     cancelSourceTimeout();
-                    debugLog("YOUTUBE_RESOLVE_OK", "title=" + result.title + " · type="
+                    source.channelName = result.channelName == null || result.channelName.trim().isEmpty()
+                            ? source.name : result.channelName.trim();
+                    source.streamTitle = result.title == null ? "" : result.title.trim();
+                    for (int i = 0; i < customYouTubeSources.size(); i++) {
+                        if (customYouTubeSources.get(i).url.equals(source.url)) {
+                            customYouTubeSources.set(i, source);
+                            break;
+                        }
+                    }
+                    persistCustomYouTubeSources();
+                    renderCustomSourcesGrid();
+                    debugLog("YOUTUBE_RESOLVE_OK", "channel=" + source.channelName + " · title=" + result.title + " · type="
                             + (result.dash ? "DASH audio-only adaptation"
                             : (result.hls ? "HLS master → separate AUDIO rendition" : "progressive audio"))
                             + " · mime=" + result.mimeType + " · bitrate=" + result.bitrateKbps
@@ -2920,9 +3005,12 @@ public final class MainActivity extends Activity implements AudioPlaybackService
         if (playbackService == null || !playbackService.hasStream()) return;
         if (currentSource == SOURCE_RADIO) {
             startSource(SOURCE_RADIO, false); // restart on the actual 32/64/128 kbps endpoint
+        } else if (currentSource == SOURCE_YOUTUBE && currentCustomYouTubeSource != null) {
+            // YouTube can expose the selected quality as a direct format URL;
+            // rerun extraction so the new cap selects a different audio URL if available.
+            startCustomYouTubeSource(currentCustomYouTubeSource);
         } else {
-            playbackService.setMaxAudioBitrate(currentSource == SOURCE_YOUTUBE ? youtubeQualityKbps :
-                    (currentSource == SOURCE_RUTUBE ? rutubeQualityKbps : vkQualityKbps));
+            playbackService.setMaxAudioBitrate(currentSource == SOURCE_RUTUBE ? rutubeQualityKbps : vkQualityKbps);
         }
     }
 
