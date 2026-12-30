@@ -1729,17 +1729,46 @@ public final class AudioPlaybackService extends Service {
             }
         }
 
-        String selectedAudioUri = null;
-        int selectedAudioScore = Integer.MIN_VALUE;
+        ArrayList<Map<String, String>> audioRenditions = new ArrayList<>();
+        ArrayList<Integer> audioRenditionBitrates = new ArrayList<>();
         for (String rawLine : lines) {
             String line = rawLine.trim();
             if (!line.startsWith("#EXT-X-MEDIA:")) continue;
             Map<String, String> attrs = parseHlsAttributes(line);
             if (!"AUDIO".equalsIgnoreCase(attrs.get("TYPE"))) continue;
-
             String group = attrs.get("GROUP-ID");
             String uri = attrs.get("URI");
             if (uri == null || uri.isEmpty() || group == null || !referencedAudioGroups.contains(group)) continue;
+            int declaredBitrate = parseBandwidth(attrs.get("AVERAGE-BANDWIDTH"));
+            if (declaredBitrate <= 0) declaredBitrate = parseBandwidth(attrs.get("BANDWIDTH"));
+            if (declaredBitrate <= 0) declaredBitrate = parseBandwidth(attrs.get("BITRATE"));
+            if (declaredBitrate <= 0) declaredBitrate = parseBandwidth(attrs.get("AVERAGE-BITRATE"));
+            if (declaredBitrate <= 0) declaredBitrate = parseAudioBitrateFromName(attrs.get("NAME"));
+            audioRenditions.add(attrs);
+            audioRenditionBitrates.add(declaredBitrate);
+        }
+
+        String selectedAudioUri = null;
+        String selectedAudioDescription = "";
+        int selectedAudioBitrate = -1;
+        int requestedAudioBitrate = maxAudioBitrateKbps <= 0
+                ? Integer.MAX_VALUE : maxAudioBitrateKbps * 1000;
+        int bestAudioUnderLimit = -1;
+        int lowestDeclaredAudio = Integer.MAX_VALUE;
+        int fallbackAudioScore = Integer.MIN_VALUE;
+        int fallbackAudioIndex = -1;
+        for (int i = 0; i < audioRenditions.size(); i++) {
+            Map<String, String> attrs = audioRenditions.get(i);
+            int bitrate = audioRenditionBitrates.get(i);
+            if (bitrate > 0) {
+                if (bitrate < lowestDeclaredAudio) lowestDeclaredAudio = bitrate;
+                if (bitrate <= requestedAudioBitrate && bitrate > bestAudioUnderLimit) {
+                    bestAudioUnderLimit = bitrate;
+                    selectedAudioUri = attrs.get("URI");
+                    selectedAudioBitrate = bitrate;
+                    selectedAudioDescription = attrs.get("NAME");
+                }
+            }
 
             String language = attrs.get("LANGUAGE");
             int score = 0;
@@ -1747,15 +1776,34 @@ public final class AudioPlaybackService extends Service {
                     || language.toLowerCase(Locale.ROOT).startsWith("rus"))) score += 100;
             if ("YES".equalsIgnoreCase(attrs.get("DEFAULT"))) score += 20;
             if ("YES".equalsIgnoreCase(attrs.get("AUTOSELECT"))) score += 10;
-            if (score > selectedAudioScore) {
-                selectedAudioScore = score;
-                selectedAudioUri = uri;
+            if (score > fallbackAudioScore) {
+                fallbackAudioScore = score;
+                fallbackAudioIndex = i;
             }
+        }
+
+        String audioQualityDescription;
+        if (selectedAudioUri != null) {
+            audioQualityDescription = "выбран HLS audio rendition "
+                    + (selectedAudioDescription == null ? "" : selectedAudioDescription)
+                    + " · declared bitrate=" + (selectedAudioBitrate / 1000) + "kbps";
+        } else if (fallbackAudioIndex >= 0) {
+            Map<String, String> fallback = audioRenditions.get(fallbackAudioIndex);
+            selectedAudioUri = fallback.get("URI");
+            selectedAudioDescription = fallback.get("NAME");
+            audioQualityDescription = "HLS audio renditions=" + audioRenditions.size()
+                    + " · bitrate not declared by manifest; selected default/ru rendition "
+                    + (selectedAudioDescription == null ? "" : selectedAudioDescription)
+                    + " · quality limit " + (maxAudioBitrateKbps <= 0 ? "auto" : maxAudioBitrateKbps + "kbps")
+                    + " cannot be applied to this fixed HLS audio playlist";
+        } else {
+            audioQualityDescription = "";
         }
         if (selectedAudioUri != null) {
             String resolved = resolveSafePlaylistUri(baseUrl, selectedAudioUri);
             if (resolved != null) {
-                return new AudioPlaylistResolution(resolved, "Используется отдельная аудиодорожка HLS (EXT-X-MEDIA)");
+                return new AudioPlaylistResolution(resolved, "Используется отдельная аудиодорожка HLS (EXT-X-MEDIA) · "
+                        + audioQualityDescription);
             }
             return new AudioPlaylistResolution(null, "HLS объявляет отдельную аудиодорожку, но её URL не прошёл проверку");
         }
@@ -1871,6 +1919,15 @@ public final class AudioPlaybackService extends Service {
         if (lowestCodecs != null && !lowestCodecs.isEmpty()) status.append(", ").append(lowestCodecs);
         status.append(" из ").append(variantsSeen).append(" вариантов; видео остаётся в потоке)");
         return new AudioPlaylistResolution(lowestUri, status.toString());
+    }
+
+    private static int parseAudioBitrateFromName(String name) {
+        if (name == null || name.trim().isEmpty()) return -1;
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
+                "(?i)(\\d{2,4})\\s*(?:kbit(?:/s)?|kbps|кбит(?:/с)?)").matcher(name);
+        if (!matcher.find()) return -1;
+        try { return Integer.parseInt(matcher.group(1)) * 1000; }
+        catch (NumberFormatException ignored) { return -1; }
     }
 
     private static boolean hasAudioCodec(String codecs) {
