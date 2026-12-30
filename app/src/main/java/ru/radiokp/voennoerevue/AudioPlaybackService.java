@@ -1755,13 +1755,17 @@ public final class AudioPlaybackService extends Service {
                 ? Integer.MAX_VALUE : maxAudioBitrateKbps * 1000;
         int bestAudioUnderLimit = -1;
         int lowestDeclaredAudio = Integer.MAX_VALUE;
+        int lowestDeclaredAudioIndex = -1;
         int fallbackAudioScore = Integer.MIN_VALUE;
         int fallbackAudioIndex = -1;
         for (int i = 0; i < audioRenditions.size(); i++) {
             Map<String, String> attrs = audioRenditions.get(i);
             int bitrate = audioRenditionBitrates.get(i);
             if (bitrate > 0) {
-                if (bitrate < lowestDeclaredAudio) lowestDeclaredAudio = bitrate;
+                if (bitrate < lowestDeclaredAudio) {
+                    lowestDeclaredAudio = bitrate;
+                    lowestDeclaredAudioIndex = i;
+                }
                 if (bitrate <= requestedAudioBitrate && bitrate > bestAudioUnderLimit) {
                     bestAudioUnderLimit = bitrate;
                     selectedAudioUri = attrs.get("URI");
@@ -1787,6 +1791,14 @@ public final class AudioPlaybackService extends Service {
             audioQualityDescription = "выбран HLS audio rendition "
                     + (selectedAudioDescription == null ? "" : selectedAudioDescription)
                     + " · declared bitrate=" + (selectedAudioBitrate / 1000) + "kbps";
+        } else if (lowestDeclaredAudioIndex >= 0) {
+            Map<String, String> lowest = audioRenditions.get(lowestDeclaredAudioIndex);
+            selectedAudioUri = lowest.get("URI");
+            selectedAudioDescription = lowest.get("NAME");
+            selectedAudioBitrate = lowestDeclaredAudio;
+            audioQualityDescription = "No HLS audio rendition is under the requested limit; selected lowest available "
+                    + (selectedAudioBitrate / 1000) + "kbps rendition "
+                    + (selectedAudioDescription == null ? "" : selectedAudioDescription);
         } else if (fallbackAudioIndex >= 0) {
             Map<String, String> fallback = audioRenditions.get(fallbackAudioIndex);
             selectedAudioUri = fallback.get("URI");
